@@ -436,9 +436,9 @@ class Sanitizer:
             if p.is_symlink() or not p.is_file():
                 continue
             data = p.read_bytes()
-            if is_binary(data):
-                continue  # allowlisted binaries holding a term were excluded in _process
-            content = data.decode("utf-8")
+            # Allowlisted binaries are checked as latin-1 text, exactly as verify reads them
+            # (forward matches were already excluded in _process; placeholder-shaped ones only here).
+            content = data.decode("latin-1") if is_binary(data) else data.decode("utf-8")
             hits = mapper.leftovers(content) + mapper.protected_leftovers(content, own_tokens)
             if hits:
                 secure_remove_file(p, shred=True)

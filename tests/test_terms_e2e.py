@@ -161,6 +161,19 @@ def test_binary_with_term_excluded(make_repo):
     assert (p.ws / "other.png").exists()
 
 
+def test_binary_with_placeholder_shaped_term_excluded(make_repo):
+    repo = make_repo({"ai-safe.terms.yaml": TERMS})
+    (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00${AI_SAFE_SECRET_ZORBLAX_KEY}\x00")
+    (repo / "other.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00plain\x00")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "img")
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "logo.png")
+    assert entry.action == "excluded" and not (p.ws / "logo.png").exists()
+    assert (p.ws / "other.png").exists()
+    assert p.verification.passed, [i.public() for i in p.verification.issues]
+
+
 def test_final_sweep_removes_file_with_leftover_term(make_repo, monkeypatch):
     repo = make_repo({"a.txt": "Zorblax\n", "b.txt": "plain\n", "ai-safe.terms.yaml": TERMS})
     monkeypatch.setattr(TermMapper, "apply_text", lambda self, text: text)  # simulate a mapping miss
@@ -499,10 +512,13 @@ def test_verify_without_terms_unchanged(make_repo):
     assert vr.passed and not _term_issues(vr)
 
 
-def test_session_terms_reads_state(make_repo):
-    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+def test_session_terms_reads_state(make_repo, fake):
+    pw = fake.password()
+    p = prepare(make_repo({".env.example": "", "config.php": f"<?php $ZORBLAX_DB_PASSWORD = '{pw}';\n",
+                           "ai-safe.terms.yaml": TERMS}), terms_cfg())
     tm, tokens = session_terms(p.session.state_path)
     assert [r.term for r in tm.rules] == ["Zorblax"]
+    assert "${AI_SAFE_SECRET_PRODUCT_X_DB_PASSWORD}" in tokens
     off = prepare(make_repo({"a.txt": "x\n"}, name="off"))
     assert session_terms(off.session.state_path) == (None, frozenset())
 
