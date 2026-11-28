@@ -169,6 +169,12 @@ def rule_warnings(rules: list[TermRule]) -> list[str]:
 
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
 _NEWLINE_RE = re.compile("\n")
+# Gap between the words of a multi-word term on one line: tab plus every
+# Unicode space separator (Zs). Line breaks never match.
+_HSPACE_GAP = "[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]+"
+# Any whitespace gap; it is a split-line warning when it holds a line break.
+_ANY_SPACE_GAP = r"\s+"
+_LINE_BREAKS = frozenset("\r\n\x0b\x0c\x85\u2028\u2029")
 
 
 @dataclass(frozen=True)
@@ -188,7 +194,9 @@ def _left_boundary(text: str, s: int) -> bool:
     prev, cur = text[s - 1], text[s]
     return (
         not prev.isalnum()
+        or not cur.isalnum()
         or ((prev.islower() or prev.isdigit()) and cur.isupper())
+        or (prev.isupper() and cur.isupper() and s + 1 < len(text) and text[s + 1].islower())
         or _letter_digit(prev, cur)
     )
 
@@ -199,6 +207,7 @@ def _right_boundary(text: str, e: int) -> bool:
     last, nxt = text[e - 1], text[e]
     return (
         not nxt.isalnum()
+        or not last.isalnum()
         or (last.islower() and nxt.isupper())
         or (last.isupper() and nxt.isupper() and e + 1 < len(text) and text[e + 1].islower())
         or _letter_digit(last, nxt)
@@ -234,7 +243,7 @@ def _protected_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _literal_spans(text: str, literals: list[str]) -> list[tuple[int, int]]:
+def _literal_spans(text: str, literals: tuple[str, ...]) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for lit in literals:
         i = text.find(lit)
@@ -256,25 +265,31 @@ class TermMapper:
     """Boundary-aware forward (term -> replacement) and reverse matcher.
 
     Text matched by ``ANY_PLACEHOLDER_RE`` or ``PSEUDONYM_RE`` is never
-    touched. ``except`` entries (exact, case-sensitive literals from any rule)
-    protect forward matches only. Overlaps resolve to the longer match, then
-    the earlier one.
+    touched. A rule's ``except`` entries (exact, case-sensitive literals)
+    protect that rule's forward matches only. Overlaps resolve to the longer
+    match, then the earlier one.
     """
 
     def __init__(self, rules: list[TermRule]) -> None:
         self.rules = list(rules)
+        for n, r in enumerate(self.rules, start=1):
+            # An empty pattern would match everywhere. Never name the term.
+            if not r.term.split():
+                raise ValueError(f"rule #{n}: term must not be empty")
+            if not r.replacement.split():
+                raise ValueError(f"rule #{n}: replacement must not be empty")
         self._forward = [
-            _word_pattern(r.term.split(), r"[ \t]+", r.case_sensitive) for r in self.rules
+            _word_pattern(r.term.split(), _HSPACE_GAP, r.case_sensitive) for r in self.rules
         ]
         self._reverse = [
-            _word_pattern(r.replacement.split(), r"[ \t]+", True) for r in self.rules
+            _word_pattern(r.replacement.split(), _HSPACE_GAP, True) for r in self.rules
         ]
         self._split = [
-            (i, _word_pattern(words, r"\s+", r.case_sensitive))
+            (i, _word_pattern(words, _ANY_SPACE_GAP, r.case_sensitive))
             for i, r in enumerate(self.rules)
             if len(words := r.term.split()) > 1
         ]
-        self._excepts = sorted({e for r in self.rules for e in r.except_})
+        self._excepts = [tuple(dict.fromkeys(r.except_)) for r in self.rules]
 
     # -- core -------------------------------------------------------------
 
@@ -293,11 +308,13 @@ class TermMapper:
     def _resolve(self, text: str, cands: list[TermMatch], use_excepts: bool) -> list[TermMatch]:
         if not cands:
             return []
-        spans = _protected_spans(text)
-        if use_excepts and self._excepts:
-            spans += _literal_spans(text, self._excepts)
-        blocked = _Spans(spans)
-        cands = [c for c in cands if not blocked.overlaps(c.start, c.end)]
+        protected = _Spans(_protected_spans(text))
+        cands = [c for c in cands if not protected.overlaps(c.start, c.end)]
+        if use_excepts:
+            excepts: dict[int, _Spans] = {}
+            for i in {c.rule for c in cands if self._excepts[c.rule]}:
+                excepts[i] = _Spans(_literal_spans(text, self._excepts[i]))
+            cands = [c for c in cands if c.rule not in excepts or not excepts[c.rule].overlaps(c.start, c.end)]
         cands.sort(key=lambda c: (c.start - c.end, c.start, c.rule))
         starts: list[int] = []
         ends: list[int] = []
@@ -366,7 +383,7 @@ class TermMapper:
             return []
         cands = [
             c for c in self._candidates(text, self._split)
-            if "\n" in text[c.start:c.end] or "\r" in text[c.start:c.end]
+            if not _LINE_BREAKS.isdisjoint(text[c.start:c.end])
         ]
         matches = self._resolve(text, cands, True)
         if not matches:

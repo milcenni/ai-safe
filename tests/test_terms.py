@@ -347,12 +347,13 @@ def test_except_is_exact_and_case_sensitive():
     assert m.apply_text("acme/zbx-client2") == "acme/zbx-client2"
 
 
-def test_except_protects_against_every_rule():
+def test_except_applies_to_its_own_rule_only():
     m = TermMapper([
         TermRule(term="zbx", replacement="ProductX", **{"except": ["acme/zbx-client"]}),
         TermRule(term="acme", replacement="Vendor"),
     ])
-    assert m.apply_text("acme/zbx-client acme") == "acme/zbx-client Vendor"
+    assert m.apply_text("acme/zbx-client acme zbx") == "Vendor/zbx-client Vendor ProductX"
+    assert m.leftovers("acme/zbx-client") == [(1, 2)]
 
 
 def test_except_does_not_apply_to_reverse():
@@ -402,3 +403,69 @@ def test_split_line_warnings():
     assert cs.split_line_warnings("quintor\nlabs") == []
     assert cs.split_line_warnings("Quintor Labs") == []
     assert m.split_line_warnings("aquintor\nLabs") == []
+
+
+# --- review fixes ------------------------------------------------------------
+
+ZORBLAX = TermMapper([TermRule(term="Zorblax", replacement="ProductX")])
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("IZorblaxRepository", "IProductXRepository"),
+    ("AWSZorblaxClient", "AWSProductXClient"),
+])
+def test_left_acronym_boundary(text, expected):
+    assert ZORBLAX.apply_text(text) == expected
+    assert ZORBLAX.leftovers(text) == [(1, 1)]
+
+
+def test_left_acronym_boundary_needs_following_lowercase():
+    cs = TermMapper([TermRule(term="ZBX", replacement="PX", case_sensitive=True)])
+    assert cs.apply_text("AZBX") == "AZBX"
+    assert cs.apply_text("AZBXService") == "AZBXService"
+
+
+def test_non_alphanumeric_term_edges_are_boundaries():
+    m = TermMapper([TermRule(term="Acme.", replacement="Vendor.")])
+    assert m.apply_text("Acme.io") == "Vendor.io"
+    m = TermMapper([TermRule(term=".acme", replacement=".vendor")])
+    assert m.apply_text("x.acme") == "x.vendor"
+    m = TermMapper([TermRule(term="C++", replacement="Lang")])
+    assert m.apply_text("C++x and abc++") == "Langx and abc++"
+
+
+def test_reverse_skips_protected_spans():
+    m = TermMapper([TermRule(term="Zorblax", replacement="PX")])
+    assert m.reverse_text("${AI_SAFE_SECRET_PX_KEY}") == "${AI_SAFE_SECRET_PX_KEY}"
+    m = TermMapper([TermRule(term="Zorblax", replacement="abc")])
+    assert m.reverse_text("h-abc123") == "h-abc123"
+    assert m.reverse_text("bucket-abc12345") == "bucket-abc12345"
+    assert m.reverse_text("x-abc123") == "x-Zorblax123"
+
+
+@pytest.mark.parametrize("gap", ["\u00a0", " \u00a0\t", "\u2003", "\u202f", "\u3000"])
+def test_multiword_horizontal_unicode_whitespace_maps(gap):
+    m = TermMapper([TermRule(term="Quintor Labs", replacement="Product C")])
+    assert m.apply_text("Quintor" + gap + "Labs") == "Product C"
+    assert m.split_line_warnings("Quintor" + gap + "Labs") == []
+    assert m.reverse_text("Product" + gap + "C") == "Quintor Labs"
+
+
+@pytest.mark.parametrize("gap", ["\r", "\n", "\x0b", "\x0c", "\x85", "\u2028", "\u2029", " \x0c "])
+def test_multiword_line_break_gap_warns(gap):
+    m = TermMapper([TermRule(term="Quintor Labs", replacement="Product C")])
+    text = "Quintor" + gap + "Labs"
+    assert m.apply_text(text) == text
+    assert m.split_line_warnings(text) == [(1, 1)]
+
+
+@pytest.mark.parametrize("term", ["", " ", "\t \u00a0"])
+def test_mapper_rejects_empty_term(term):
+    with pytest.raises(ValueError) as exc:
+        TermMapper([TermRule(term="Zorblax", replacement="PX"), TermRule(term=term, replacement="PY")])
+    assert "rule #2" in str(exc.value)
+
+
+def test_mapper_rejects_empty_replacement():
+    with pytest.raises(ValueError):
+        TermMapper([TermRule(term="Zorblax", replacement=" ")])
