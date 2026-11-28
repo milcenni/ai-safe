@@ -30,7 +30,7 @@ from ai_safe.security import (
     secure_mkdtemp,
     secure_remove_tree,
 )
-from ai_safe.verifier import VerificationReport, verify_workspace
+from ai_safe.verifier import VerificationReport, session_terms, verify_workspace
 from ai_safe.workspace import (
     IncompleteRollbackError,
     Session,
@@ -161,7 +161,9 @@ def resync(
         write_marker(stage_ws, session.id)
         Sanitizer(cfg, scanner, salt).run(scan, staging, passphrase=passphrase)
         cmap = CredentialMap.load(stage_state)
-        vr = verify_workspace(stage_ws, cfg, scanner, original_repo=session.repo_path, fingerprints=cmap.fingerprints())
+        terms, own_tokens = session_terms(stage_state)
+        vr = verify_workspace(stage_ws, cfg, scanner, original_repo=session.repo_path, fingerprints=cmap.fingerprints(),
+                              terms=terms, own_tokens=own_tokens)
         if not vr.passed:
             return ResyncResult(False, "verification failed", vr)
 

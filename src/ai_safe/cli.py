@@ -26,7 +26,7 @@ from ai_safe.sanitizer import Sanitizer, history_summary
 from ai_safe.scanner import Scanner
 from ai_safe.security import REDACTOR, SecurityError, detect_ai_agent_env, safe_display
 from ai_safe.terms import TermMapper, load_terms, rule_warnings
-from ai_safe.verifier import verify_workspace
+from ai_safe.verifier import session_terms, verify_workspace
 from ai_safe.workspace import Session, SessionStore, install_skills, state_root
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_ERROR = 0, 1, 2, 3
@@ -155,7 +155,9 @@ def _sanitize(root, cfg, store, salt, scanner, c, history_summary_flag: bool | N
 
 def _verify(session: Session, cfg: AISafeConfig, scanner: Scanner, c) -> bool:
     cmap = CredentialMap.load(session.state_path)
-    vr = verify_workspace(session.workspace_path, cfg, scanner, original_repo=session.repo_path, fingerprints=cmap.fingerprints())
+    terms, own_tokens = session_terms(session.state_path)
+    vr = verify_workspace(session.workspace_path, cfg, scanner, original_repo=session.repo_path, fingerprints=cmap.fingerprints(),
+                          terms=terms, own_tokens=own_tokens)
     write_json(session.reports_dir / "verify.json", vr.public())
     render_issues("Verification", vr.issues, c, vr.passed)
     if session.status == "resyncing":

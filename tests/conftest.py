@@ -17,7 +17,7 @@ from ai_safe.credential_map import CredentialMap
 from ai_safe.gitleaks import find_gitleaks
 from ai_safe.sanitizer import Sanitizer
 from ai_safe.scanner import Scanner
-from ai_safe.verifier import verify_workspace
+from ai_safe.verifier import session_terms, verify_workspace
 from ai_safe.workspace import SessionStore, state_root
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -152,7 +152,9 @@ def prepare(repo: Path, cfg: AISafeConfig | None = None, passphrase: str | None 
     session = store.create(scan.root, cfg)
     result = Sanitizer(cfg, scanner, salt).run(scan, session, passphrase=passphrase)
     cmap = CredentialMap.load(session.state_path)
-    vr = verify_workspace(session.workspace_path, cfg, scanner, original_repo=scan.root, fingerprints=cmap.fingerprints())
+    terms, own_tokens = session_terms(session.state_path)
+    vr = verify_workspace(session.workspace_path, cfg, scanner, original_repo=scan.root, fingerprints=cmap.fingerprints(),
+                          terms=terms, own_tokens=own_tokens)
     if vr.passed:  # mirror `ai-safe start`
         session.status, session.verified_tree_hash = "verified", vr.tree_hash
         session.save()

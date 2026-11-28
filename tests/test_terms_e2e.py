@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 from conftest import builtin_config, git, prepare, tree_snapshot, write
 
 from ai_safe.cli import app
-from ai_safe.models import Category
+from ai_safe.models import Category, Severity
 from ai_safe.redaction import PlaceholderRegistry
 from ai_safe.security import SecurityError
 from ai_safe.terms import (
@@ -26,6 +26,7 @@ from ai_safe.terms import (
     preflight,
     save_term_map,
 )
+from ai_safe.verifier import session_terms, verify_workspace
 
 TERMS = "terms:\n  - term: Zorblax\n    replacement: ProductX\n"
 
@@ -427,3 +428,109 @@ def test_load_term_map_rejects_tampered_file(tmp_path, content):
     with pytest.raises(SecurityError) as exc:
         load_term_map(tmp_path)
     assert "zorblax" not in str(exc.value).lower()
+
+
+# -- verify (Task 5) -----------------------------------------------------------
+
+
+def _term_issues(vr):
+    return [i for i in vr.issues if i.code == "term-leftover"]
+
+
+def test_verify_flags_leftover_term(make_repo):
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    (p.ws / "b.txt").write_text("Zorblax\n")
+    vr = verify_workspace(p.ws, p.cfg, p.scanner, terms=load_term_map(p.session.state_path))
+    issue = next(i for i in vr.issues if i.code == "term-leftover")
+    assert "zorblax" not in issue.message.lower() and not vr.passed
+    assert issue.severity is Severity.CRITICAL
+    assert (issue.path, issue.line, issue.message) == ("b.txt", 1, "rule #1 term present")
+
+
+def test_verify_ignores_except_spans(make_repo):
+    terms = TERMS + "    except:\n      - Zorblax-Legacy\n"
+    p = prepare(make_repo({"a.txt": "uses Zorblax-Legacy api\n", "ai-safe.terms.yaml": terms}), terms_cfg())
+    assert p.verification.passed
+    assert (p.ws / "a.txt").read_text() == "uses Zorblax-Legacy api\n"
+    vr = verify_workspace(p.ws, p.cfg, p.scanner, terms=load_term_map(p.session.state_path))
+    assert vr.passed and not _term_issues(vr)
+
+
+def test_verify_flags_term_in_path_component(make_repo):
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    (p.ws / "src" / "ZorblaxApi").mkdir(parents=True)
+    (p.ws / "src" / "ZorblaxApi" / "zorblax_client.txt").write_text("neutral\n")
+    vr = verify_workspace(p.ws, p.cfg, p.scanner, terms=load_term_map(p.session.state_path))
+    issues = _term_issues(vr)
+    assert not vr.passed and len(issues) == 2
+    assert all(i.severity is Severity.CRITICAL and i.message.startswith("rule #1 term present in path") for i in issues)
+    # Displayed paths show replacements: no output carries the term.
+    assert "zorblax" not in json.dumps(vr.public()).lower()
+
+
+def test_verify_flags_term_in_symlink_target(make_repo):
+    import os
+
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    os.symlink("Zorblax.txt", p.ws / "link")
+    vr = verify_workspace(p.ws, p.cfg, p.scanner, terms=load_term_map(p.session.state_path))
+    assert [i.message for i in _term_issues(vr)] == ["rule #1 term present in symlink target"]
+
+
+def test_verify_flags_term_in_placeholder_shaped_literal(make_repo):
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    (p.ws / "b.txt").write_text("key = ${AI_SAFE_SECRET_ZORBLAX_KEY}\n")
+    vr = verify_workspace(p.ws, p.cfg, p.scanner, terms=load_term_map(p.session.state_path))
+    assert [(i.path, i.line, i.message) for i in _term_issues(vr)] == [("b.txt", 1, "rule #1 term present")]
+
+
+def test_verify_skips_tokens_ai_safe_generated(make_repo):
+    p = prepare(make_repo({"a.txt": "x\n"}), builtin_config())
+    (p.ws / "b.txt").write_text("host = h-1cafe2\n")  # pseudonym-shaped; hex happens to spell the term
+    tm = TermMap([TermRule(term="Cafe", replacement="Shop")])
+    assert not verify_workspace(p.ws, p.cfg, p.scanner, terms=tm).passed
+    assert verify_workspace(p.ws, p.cfg, p.scanner, terms=tm, own_tokens={"h-1cafe2"}).passed
+
+
+def test_verify_without_terms_unchanged(make_repo):
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    (p.ws / "Zorblax.txt").write_text("Zorblax\n")
+    vr = verify_workspace(p.ws, p.cfg, p.scanner)
+    assert vr.passed and not _term_issues(vr)
+
+
+def test_session_terms_reads_state(make_repo):
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    tm, tokens = session_terms(p.session.state_path)
+    assert [r.term for r in tm.rules] == ["Zorblax"]
+    off = prepare(make_repo({"a.txt": "x\n"}, name="off"))
+    assert session_terms(off.session.state_path) == (None, frozenset())
+
+
+def test_cli_verify_session_fails_on_leftover(make_repo, tmp_path, monkeypatch):
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    (p.ws / "b.txt").write_text("Zorblax\n")
+    cfg = tmp_path / "builtin.yaml"
+    cfg.write_text("version: 1\nscanner:\n  engine: builtin\n")
+    monkeypatch.chdir(p.repo)
+    res = CliRunner().invoke(app, ["verify", "--session", p.session.id, "-c", str(cfg)])
+    assert res.exit_code != 0
+    assert "term-leftover" in res.output and "zorblax" not in res.output.lower()
+
+
+def test_resync_verifies_staging_with_its_term_map(make_repo, monkeypatch):
+    from ai_safe import resync as resync_mod
+
+    p = prepare(make_repo({"Zorblax.txt": "Zorblax\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    seen = {}
+    real = resync_mod.verify_workspace
+
+    def spy(ws, *args, **kwargs):
+        seen.update(kwargs)
+        return real(ws, *args, **kwargs)
+
+    monkeypatch.setattr(resync_mod, "verify_workspace", spy)
+    res = resync_mod.resync(p.session, p.cfg, p.store, p.scanner, p.salt, discard=False, passphrase=None)
+    assert res.ok, res.reason
+    assert [r.term for r in seen["terms"].rules] == ["Zorblax"]
+    assert (p.ws / "ProductX.txt").read_text() == "ProductX\n"

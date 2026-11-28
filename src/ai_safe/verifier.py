@@ -9,6 +9,8 @@ Walks every entry (hidden files included, symlinks never followed) and checks:
 * private keys, unresolved secrets (builtin engine + Gitleaks)
 * known original credential values (keyed-fingerprint token matching)
 * unexpected binaries, oversized files, unsafe permissions
+* with term mapping: terms left in contents, path components or symlink
+  targets (reported by rule number only; displayed paths show replacements)
 
 Any ERROR/CRITICAL issue fails verification (non-zero exit status).
 """
@@ -23,10 +25,12 @@ from pathlib import Path
 
 from ai_safe.classifier import ClaudePath, claude_path_policy, sensitive_match
 from ai_safe.config import AISafeConfig
+from ai_safe.credential_map import CredentialMap, load_infra_map
 from ai_safe.detectors import PRIVATE_KEY_HEADER, PUTTY_KEY
 from ai_safe.models import Issue, Location, Severity, is_blocking
 from ai_safe.scanner import Scanner
 from ai_safe.security import MARKER_FILE, hmac_fingerprint, is_binary, is_placeholder_value, is_within, symlink_target_escapes, walk_nofollow
+from ai_safe.terms import TermMap, load_term_map
 from ai_safe.verify_checks import run_checks
 from ai_safe.workspace import generated_paths, tree_hash
 
@@ -71,6 +75,18 @@ def known_secret_hits(text: str, fingerprints: dict[str, str], salt: bytes) -> s
     return hits
 
 
+def session_terms(state_dir: Path) -> tuple[TermMap | None, frozenset[str]]:
+    """The session's term map and the placeholder / pseudonym tokens ai-safe
+    generated for it (their names already passed the term safety net), or
+    ``(None, frozenset())`` when term mapping was off for the session."""
+    terms = load_term_map(state_dir)
+    if terms is None:
+        return None, frozenset()
+    tokens = {"${" + name + "}" for name in CredentialMap.load(state_dir).names()}
+    tokens |= {e.token for e in load_infra_map(state_dir)}
+    return terms, frozenset(tokens)
+
+
 @dataclass
 class VerificationReport:
     workspace: str
@@ -104,7 +120,11 @@ def verify_workspace(
     *,
     original_repo: Path | None = None,
     fingerprints: dict[str, str] | None = None,
+    terms: TermMap | None = None,
+    own_tokens: frozenset[str] | set[str] = frozenset(),
 ) -> VerificationReport:
+    """``terms`` (the session's term map) adds the leftover-term checks;
+    ``own_tokens`` are tokens ai-safe generated itself (see ``session_terms``)."""
     ws = Path(ws).resolve()
     report = VerificationReport(workspace=str(ws))
     report.engines = ["builtin"] + (["gitleaks"] if scanner.gitleaks else []) + (["fingerprints"] if fingerprints else [])
@@ -132,6 +152,8 @@ def verify_workspace(
     for e in entries:
         rel = e.rel
         name = rel.rsplit("/", 1)[-1]
+        if terms is not None:
+            _check_path_terms(report, terms, rel, name, e)
         if e.kind == "dir":
             if name.casefold() == ".git":
                 report.add(Severity.CRITICAL, "git-metadata", rel, "Git metadata directory present in AI workspace")
@@ -183,6 +205,10 @@ def verify_workspace(
             text = data.decode("utf-8")
         _check_text(report, scanner, text, rel, fingerprints,
                     infra=cfg.sanitization.infrastructure if rel not in generated else None)
+        if terms is not None:
+            hits = terms.mapper.leftovers(text) + terms.mapper.protected_leftovers(text, own_tokens)
+            for line, rule in sorted(set(hits)):
+                report.add(Severity.CRITICAL, "term-leftover", rel, f"rule #{rule} term present", line)
 
     if scanner.gitleaks:
         for rec in scanner.gitleaks.scan_dir(ws):
@@ -191,8 +217,22 @@ def verify_workspace(
                 continue
             report.add(Severity.CRITICAL, "gitleaks", f.file, f"unresolved secret detected by gitleaks ({f.rule_id}, {f.category.value})", f.line)
 
+    if terms is not None:
+        # Paths are displayed with replacements applied, so no output names a term.
+        for issue in report.issues:
+            issue.path = terms.mapper.apply_path(issue.path)
     report.tree_hash = tree_hash(ws)
     return report
+
+
+def _check_path_terms(report: VerificationReport, terms: TermMap, rel: str, name: str, e) -> None:
+    """Each entry checks its own name (parent directories are entries too)."""
+    for rule in sorted({n for _, n in terms.mapper.leftovers(name)}):
+        report.add(Severity.CRITICAL, "term-leftover", rel,
+                   f"rule #{rule} term present in path (shown with the replacement)")
+    if e.kind == "symlink" and e.link_target:
+        for rule in sorted({n for _, n in terms.mapper.leftovers(e.link_target)}):
+            report.add(Severity.CRITICAL, "term-leftover", rel, f"rule #{rule} term present in symlink target")
 
 
 def _check_text(report: VerificationReport, scanner: Scanner, text: str, rel: str, fingerprints: dict[str, str] | None,
