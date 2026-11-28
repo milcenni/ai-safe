@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 import secrets as _secrets
 import string
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ai_safe.classifier import categorize, key_words
@@ -110,9 +111,13 @@ def identity(secret: str, category: Category) -> str:
 
 
 class PlaceholderRegistry:
-    def __init__(self, salt: bytes, deterministic: bool = True) -> None:
+    def __init__(self, salt: bytes, deterministic: bool = True,
+                 key_transform: Callable[[str], str] | None = None) -> None:
         self.salt = salt
         self.deterministic = deterministic
+        # Term mapping: keys are mapped before anything derives a name from
+        # them, so no placeholder name, stored key or SHARED alias shows a term.
+        self.key_transform = key_transform
         self.by_secret: dict[str, PlaceholderEntry] = {}
         self.by_name: dict[str, PlaceholderEntry] = {}
         # identity -> location -> keys seen there (for SHARED naming)
@@ -122,8 +127,18 @@ class PlaceholderRegistry:
     def get(self, secret: str) -> PlaceholderEntry | None:
         return self.by_secret.get(secret) or self.by_secret.get(secret.lower().rstrip("."))
 
+    def _map_key(self, key: str | None) -> str | None:
+        if key is None or self.key_transform is None:
+            return key
+        return self.key_transform(key)
+
     def register(self, secret: str, category: Category, key: str | None, *, location: tuple | None = None,
                  prefix: str = PLACEHOLDER_PREFIX, kind: str | None = None) -> PlaceholderEntry:
+        return self._register(secret, category, self._map_key(key), location=location, prefix=prefix, kind=kind)
+
+    def _register(self, secret: str, category: Category, key: str | None, *, location: tuple | None = None,
+                  prefix: str = PLACEHOLDER_PREFIX, kind: str | None = None) -> PlaceholderEntry:
+        """``key`` is already mapped (see :meth:`_map_key`)."""
         ident = identity(secret, category)
         if location is not None and key and is_plausible_key(key) and not _overlaps(key, secret):
             self._uses.setdefault(ident, {}).setdefault(location, set()).add(_normalise_key(key))
@@ -159,7 +174,7 @@ class PlaceholderRegistry:
         existing = self.get(secret)
         if existing is not None:
             return existing
-        entry = self.register(secret, category, key)
+        entry = self._register(secret, category, self._map_key(key))
         v = _alnum(secret)
         if len(v) >= 6:
             for other in self.by_name.values():

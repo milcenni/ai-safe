@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 import yaml
 
+from conftest import Fake
+
 from ai_safe.config import DEFAULT_CONFIG_YAML, MANDATORY_EXCLUDES, AISafeConfig, ConfigError, parse_config
+from ai_safe.models import Category
+from ai_safe.redaction import PlaceholderRegistry
 from ai_safe.terms import TERMS_FILENAME, TermMapper, TermMatch, TermRule, TermsFile, load_terms, rule_warnings
 
 
@@ -469,3 +473,66 @@ def test_mapper_rejects_empty_term(term):
 def test_mapper_rejects_empty_replacement():
     with pytest.raises(ValueError):
         TermMapper([TermRule(term="Zorblax", replacement=" ")])
+
+
+# -- Task 3: placeholder names use the mapped key ---------------------------
+
+def test_placeholder_name_uses_mapped_key():
+    m = TermMapper([TermRule(term="zbx", replacement="ProductX")])
+    reg = PlaceholderRegistry(b"s" * 32, key_transform=m.apply_key)
+    e = reg.register(Fake(1).password(), Category.PASSWORD, "ZBX_API_KEY")
+    # _normalise_key splits camelCase, as for any key: ProductX -> PRODUCT_X
+    assert e.name == "AI_SAFE_SECRET_PRODUCT_X_API_KEY"
+    assert "ZBX" not in e.name and "ZBX" not in (e.key or "").upper()
+
+
+def test_registry_without_transform_unchanged():
+    e = PlaceholderRegistry(b"s" * 32).register(Fake(1).password(), Category.PASSWORD, "ZBX_API_KEY")
+    assert e.name == "AI_SAFE_SECRET_ZBX_API_KEY"
+
+
+def test_register_late_uses_mapped_key_once():
+    calls: list[str] = []
+    m = TermMapper([TermRule(term="Zorblax", replacement="Acme")])
+
+    def transform(key: str) -> str:
+        calls.append(key)
+        return m.apply_key(key)
+
+    reg = PlaceholderRegistry(b"s" * 32, key_transform=transform)
+    e = reg.register_late(Fake(2).password(), Category.PASSWORD, "ZORBLAX_TOKEN")
+    assert e.name == "AI_SAFE_SECRET_ACME_TOKEN"
+    assert "ZORBLAX" not in (e.key or "").upper()
+    assert calls == ["ZORBLAX_TOKEN"]
+
+
+def test_mapped_key_whitespace_becomes_underscore():
+    m = TermMapper([TermRule(term="zbx", replacement="Quintor Labs")])
+    reg = PlaceholderRegistry(b"s" * 32, key_transform=m.apply_key)
+    e = reg.register(Fake(3).password(), Category.PASSWORD, "ZBX_PASSWORD")
+    assert e.name == "AI_SAFE_SECRET_QUINTOR_LABS_PASSWORD"
+
+
+def test_none_key_skips_transform():
+    def boom(key: str) -> str:
+        raise AssertionError("transform must not run for a missing key")
+
+    reg = PlaceholderRegistry(b"s" * 32, key_transform=boom)
+    e = reg.register(Fake(4).password(), Category.PASSWORD, None)
+    assert e.key is None and e.name.startswith("AI_SAFE_SECRET_PASSWORD_")
+    reg.register_late(Fake(5).password(), Category.PASSWORD, None)
+
+
+def test_shared_naming_uses_mapped_keys():
+    m = TermMapper([TermRule(term="Zorblax", replacement="Acme"), TermRule(term="Quintor", replacement="Beta")])
+    reg = PlaceholderRegistry(b"s" * 32, key_transform=m.apply_key)
+    secret = Fake(6).password()
+    reg.register(secret, Category.PASSWORD, "ZORBLAX_PASSWORD", location=("a.env", 1))
+    reg.register(secret, Category.PASSWORD, "QUINTOR_PASSWORD", location=("b.env", 1))
+    renamed = reg.finalize_shared()
+    assert len(renamed) == 1
+    e = renamed[0]
+    assert e.name.startswith("AI_SAFE_SECRET_SHARED_PASSWORD_") and e.key is None
+    assert e.also_used_as == ["ACME_PASSWORD", "BETA_PASSWORD"]
+    for text in [e.name, *e.also_used_as]:
+        assert "ZORBLAX" not in text.upper() and "QUINTOR" not in text.upper()
