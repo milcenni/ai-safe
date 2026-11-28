@@ -80,6 +80,8 @@ Before doing anything else:
   `2001:db8:...`), the same rules apply: reuse, never invent.
 - User names next to credentials and account / tenant / client IDs may also be replaced by
   `${AI_SAFE_SECRET_...}` placeholders. Treat them like credentials: never guess them.
+- Some names may have been replaced by neutral names. Do not guess or reconstruct the
+  originals, and do not ask for them.
 
 ## 4. Missing configuration
 

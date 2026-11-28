@@ -41,10 +41,11 @@ Developer repo → discovery → classification → sanitization → AI workspac
 10. [Configuration](#configuration)
 11. [Sanitization process](#sanitization-process)
 12. [Git history handling](#git-history-handling)
-13. [Security limitations](#security-limitations)
-14. [Recovery and cleanup](#recovery-and-cleanup)
-15. [Example workflow](#example-workflow)
-16. [Development and tests](#development-and-tests)
+13. [Term mapping (experimental)](#term-mapping-experimental)
+14. [Security limitations](#security-limitations)
+15. [Recovery and cleanup](#recovery-and-cleanup)
+16. [Example workflow](#example-workflow)
+17. [Development and tests](#development-and-tests)
 
 ---
 
@@ -465,6 +466,8 @@ sanitization:
     buckets: true
     cloud_resource_ids: true  # ARN account IDs, GCP project IDs
     restore_on_integrate: true
+  # terms:                    # EXPERIMENTAL - see "Term mapping (experimental)" below
+  #   enabled: false          # true = replace names listed in ai-safe.terms.yaml
   placeholders:
     enabled: true             # false = files with secrets are excluded instead of redacted
     deterministic: true
@@ -500,7 +503,7 @@ ignored files would be copied without being scanned. An AI agent must ask you be
 `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `*.kdbx`, `*.ppk`, `id_rsa*`, `id_dsa*`,
 `id_ecdsa*`, `id_ed25519*`, `.ssh/`, `.gnupg/`, `.aws/`, `.azure/`, `.kube/`, `.docker/`, `.netrc`,
 `.pgpass`, `.git-credentials`, `.npmrc`, `.pypirc`, `.htpasswd`, `credentials.json`, `*.tfstate*`,
-`*.tfvars`, `.claude/`, `.ai-safe/` and `.claude/ai-safe/`. Patterns are matched case-insensitively.
+`*.tfvars`, `.claude/`, `.ai-safe/`, `.claude/ai-safe/` and `ai-safe.terms.yaml`. Patterns are matched case-insensitively.
 `name/` matches a directory anywhere in the path. Patterns containing `/` match the full path. Other
 patterns match any path component.
 
@@ -638,6 +641,114 @@ passphrase for encrypted values. `AI_SAFE_DEBUG=1` shows tracebacks.
 
 ---
 
+## Term mapping (experimental)
+
+**Experimental and off by default.** Term mapping replaces confidential names (products, clients, internal
+systems) with neutral names in the AI workspace (`Zorblax` → `ProductX`) and writes the originals back on
+integration. It hides names from the AI only: your team and your Git repository still see them. It is
+best-effort obfuscation, not a security control. It reduces exposure but does not guarantee that a term
+never reaches the AI.
+
+Turn it on in `ai-safe.yaml`:
+
+```yaml
+sanitization:
+  terms:
+    enabled: true
+```
+
+and list the rules in `ai-safe.terms.yaml` at the repository root:
+
+```yaml
+version: 1
+terms:
+  - term: Zorblax             # case-insensitive by default
+    replacement: ProductX     # always written exactly as configured
+    except: [zorblax-sdk]     # exact, case-sensitive text this rule leaves alone (package, table, API path)
+  - term: Quintor Labs        # multi-word: spaces or tabs between the words, on one line
+    replacement: ClientA
+  - term: ZBX
+    replacement: ProductY
+    case_sensitive: true      # only "ZBX", not "zbx" or "Zbx"
+```
+
+**Use a one-word replacement for a one-word term.** A replacement with spaces puts spaces into
+identifiers and paths (`start` warns). Pick replacements that appear nowhere in your project.
+
+**What is mapped.** File contents, file and directory names (so namespaces and PSR-4 folders stay
+consistent), internal symlink targets, placeholder names (`ZORBLAX_API_KEY` →
+`${AI_SAFE_SECRET_PRODUCT_X_API_KEY}`), `AI_SAFE_PLACEHOLDERS.md` and `AI_SAFE_HISTORY.md`. A match needs a
+boundary at both ends: start or end of text, a non-alphanumeric character, a camelCase transition, the end
+of an acronym (`ZBXService`) or a letter/digit transition. `ZorblaxService`, `zorblax_api` and `Zorblax2`
+match; `zorblaxes` does not. Credential and infrastructure placeholders are never altered.
+
+**What stays safe.**
+
+- `ai-safe.terms.yaml` is a mandatory exclusion, even with the feature off: it is never copied.
+- Messages never print a term. They name a rule as `rule #N` (1-based), and review and verify show
+  workspace paths.
+- `start` fails closed when the rules file is missing or invalid, when two rules share a term or a
+  replacement, when a replacement contains a term, when a replacement already appears in the project
+  (contents, paths or symlink targets: integration would turn it into the term), or when two paths would
+  map to one workspace path (compared case-insensitively).
+- A file that still contains a term after mapping is removed from the workspace, and `verify` reports a
+  leftover term as CRITICAL `term-leftover`.
+
+**Integration.** Lines the AI did not touch keep the original text exactly. In lines the AI wrote, each
+replacement becomes the term again. A new file in a renamed directory lands in the original directory.
+Review adds:
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `term-introduced` | WARNING | The AI wrote a real term itself (in a line or a path). It is integrated as written. |
+| `term-case-ambiguous` | WARNING | A restored term used the configured spelling because the file uses several (see limitation 2). |
+| `path-collision` | ERROR | Two workspace paths map back to one original path. Apply manually. |
+| `unsafe-target` | ERROR | A workspace path maps back to a path that is never written (sensitive, Git metadata, tooling). |
+
+If mapping ever changes a file's line count, its changes are a `conflict` (fail closed); apply them
+manually.
+
+**Known limitations.**
+
+1. Binary, encoded and split text is not mapped. An allowlisted binary that contains a term as plain text
+   is excluded; compressed or encoded content (images, archives, base64, `%5A…`) and split strings
+   (`'Zor'.'blax'`) are neither mapped nor detected.
+2. In a modified file, lines the AI writes get the term's spelling used in that file when the file uses
+   exactly one. If it uses several, the configured spelling is used and review warns
+   `term-case-ambiguous`. New files get the configured spelling. Moved or duplicated lines count as
+   AI-written.
+3. Text you type into the AI session is not protected.
+4. `case_sensitive: true` misses other casings.
+5. A multi-word term split across lines is not mapped (warning only).
+6. A line that holds both a term and an infrastructure name may raise a conflict. Apply that change
+   manually.
+7. External names (packages, database tables, API paths) change in the workspace unless listed in
+   `except`.
+8. Glued forms with no boundary (`MYZORBLAX_KEY`, `ZORBLAXSERVICE`, `zorblaxes`) are neither mapped nor
+   detected. Placeholder names are still protected: a name that would contain a term gets a fingerprint
+   name instead (`${AI_SAFE_SECRET_API_KEY_0DE7BF}`).
+9. Integration turns a replacement back only when it is written exactly as configured: `productx` or an
+   inflected `ProductXs` stays as the AI wrote it.
+10. Unusual control characters (`\x1c`–`\x1f`) or zero-width characters between the words of a multi-word
+    term are not mapped and not warned about. Line numbers in messages count `\n` only.
+11. A term that also occurs in ai-safe's own generated text (skills, the generated `.claude/settings.json`,
+    for example "Claude" or "Safe", or a term in your home or state directory path) makes `verify` fail
+    (fail closed). Choose a different term.
+12. Short terms made only of hex letters (for example "Cafe") can, very rarely, make `start` fail with
+    "could not derive safe placeholder names".
+13. `start` fails if a replacement already appears in the project, including inside an internal symlink
+    target, even for a symlink that would later be rejected.
+14. Placeholder-shaped literals that contain a term (`${AI_SAFE_SECRET_ZORBLAX_KEY}`) are removed from the
+    workspace. This check does not cover commit subjects in `AI_SAFE_HISTORY.md` or merged team settings.
+15. Paths the AI writes that contain a real term are shown as written in review output (the term came
+    from the AI).
+16. A new file in a directory that contains only excluded files gets the configured spelling for that
+    directory.
+17. Verify messages for excluded credential files show the matching exclude pattern from your config.
+    Keep terms out of exclude patterns.
+
+---
+
 ## Security limitations
 
 - **Detection is pattern-based.** Secrets with no recognizable format or key name will be missed. Examples:
@@ -683,6 +794,8 @@ passphrase for encrypted values. `AI_SAFE_DEBUG=1` shows tracebacks.
   - The dependency warning of `integrate --only/--select` is a best-effort text match (PHP
     `require`/`include`/`use`, JS/TS `import`/`require`), not a build: check that the selected files work
     without the ones you left in the workspace.
+- **Term mapping is obfuscation, not a control.** It is experimental, off by default, and has its own
+  [known limitations](#term-mapping-experimental).
 - **The mapping stores fingerprints, not values,** unless you enable `store_secret_values`. Restoring
   credentials into code is intentionally not offered. Keep credentials in environment variables or a secret
   manager.
