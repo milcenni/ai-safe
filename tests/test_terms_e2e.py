@@ -14,6 +14,8 @@ from typer.testing import CliRunner
 from conftest import builtin_config, git, prepare, tree_snapshot, write
 
 from ai_safe.cli import app
+from ai_safe.integration import integrate
+from ai_safe.review import review_session
 from ai_safe.models import Category, Severity
 from ai_safe.redaction import PlaceholderRegistry
 from ai_safe.security import SecurityError
@@ -550,3 +552,316 @@ def test_resync_verifies_staging_with_its_term_map(make_repo, monkeypatch):
     assert res.ok, res.reason
     assert [r.term for r in seen["terms"].rules] == ["Zorblax"]
     assert (p.ws / "ProductX.txt").read_text() == "ProductX\n"
+
+
+# -- review and integration (Task 6) --------------------------------------------
+
+APPROVE = lambda rr, patch: True  # noqa: E731
+
+
+def _codes(rr, blocking_only: bool = False) -> set[str]:
+    return {i.code for i in rr.issues if i.severity.blocking or not blocking_only}
+
+
+def test_map_to_original_align_text_and_convert_new():
+    from ai_safe.patch_manager import map_to_original
+
+    orig = "a zorblax\nb\n"
+    snap = "a ProductX\nb\n"
+    ws = "a ProductX\nb ProductX\n"
+    mapper = TermMapper(rules())
+    res = map_to_original(snap, ws, orig, "f", align_text=mapper.apply_text(orig), convert_new=mapper.reverse_text)
+    assert res.conflicts == [] and res.text == "a zorblax\nb Zorblax\n"
+    assert res.credential_lines_original == set()
+
+
+def test_map_to_original_line_count_mismatch_fails_closed():
+    from ai_safe.patch_manager import map_to_original
+
+    res = map_to_original("a\n", "b\n", "a\n", "f", align_text="a\n\n")
+    assert res.text is None
+    assert res.conflicts == [(1, "term mapping changed the line count - apply manually")]
+
+
+def test_unchanged_lines_keep_original_casing(make_repo):
+    repo = make_repo({"a.php": "<?php\n$zorblax = new ZorblaxClient();\n$x = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "a.php"
+    f.write_text(f.read_text().replace("$x = 1;", "$x = 2;"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted
+    assert (repo / "a.php").read_text() == "<?php\n$zorblax = new ZorblaxClient();\n$x = 2;\n"
+
+
+def test_ai_written_line_uses_config_form(make_repo):
+    repo = make_repo({"a.php": "<?php\n$zorblax = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "a.php"
+    assert f.read_text() == "<?php\n$ProductX = 1;\n"
+    f.write_text(f.read_text() + "// see ProductX docs\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "a.php").read_text() == "<?php\n$zorblax = 1;\n// see Zorblax docs\n"
+
+
+def test_new_file_in_renamed_dir_uses_existing_original_dir(make_repo):
+    repo = make_repo({"app/zorblax/A.php": "<?php\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "app/ProductX/Export.php").write_text("<?php // ProductX export\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "app/zorblax/Export.php").read_text() == "<?php // Zorblax export\n"
+    assert not (repo / "app/ProductX").exists()
+
+
+def test_modified_file_in_renamed_dir_written_to_original_path(make_repo):
+    repo = make_repo({"app/zorblax/ZorblaxA.php": "<?php\n$a = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "app/ProductX/ProductXA.php"
+    f.write_text("<?php\n$a = 2;\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed, [i.public() for i in rr.issues]
+    assert [(c.path, c.ws_path, c.key) for c in rr.plan] == [
+        ("app/zorblax/ZorblaxA.php", "app/ProductX/ProductXA.php", "app/ProductX/ProductXA.php")]
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "app/zorblax/ZorblaxA.php").read_text() == "<?php\n$a = 2;\n"
+    assert not (repo / "app/ProductX").exists()
+    assert res.applied == ["app/ProductX/ProductXA.php"]
+    # the integrated overlay is keyed by workspace path: a second review sees no change
+    assert set(p.session.integrated_files) == {"app/ProductX/ProductXA.php"}
+    again = review_session(p.session, p.cfg, p.scanner)
+    assert again.changes == [] and again.passed
+
+
+def test_deleting_renamed_file_deletes_original(make_repo):
+    repo = make_repo({"app/zorblax/A.php": "<?php\n", "b.txt": "b\n", "ai-safe.terms.yaml": TERMS})
+    cfg = terms_cfg()
+    cfg.integration.allow_deletions = True
+    p = prepare(repo, cfg)
+    (p.ws / "app/ProductX/A.php").unlink()
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert not (repo / "app/zorblax/A.php").exists()
+    assert res.deleted == ["app/ProductX/A.php"]
+    assert p.session.integrated_files == {"app/ProductX/A.php": "deleted"}
+
+
+def test_review_messages_never_contain_terms(make_repo):
+    repo = make_repo({"app/zorblax/A.php": "<?php\n$a = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "app/ProductX/A.php"
+    f.write_text(f.read_text() + "// Zorblax legacy\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed
+    issue = next(i for i in rr.issues if i.code == "term-introduced")
+    assert issue.severity is Severity.WARNING
+    assert (issue.path, issue.line, issue.message) == ("app/ProductX/A.php", 3, "AI wrote the original text of rule #1")
+    public = json.dumps(rr.public())
+    assert "zorblax" not in public.lower()
+    assert rr.public()["integratable"] == [{"path": "app/ProductX/A.php", "action": "write"}]
+
+
+def test_term_introduced_only_on_added_lines(make_repo):
+    # A term protected by ``except`` stays in the workspace; it is not the AI's doing.
+    terms = TERMS + "    except:\n      - Zorblax-Legacy\n"
+    p = prepare(make_repo({"a.txt": "uses Zorblax-Legacy\nx\n", "ai-safe.terms.yaml": terms}), terms_cfg())
+    f = p.ws / "a.txt"
+    f.write_text(f.read_text().replace("x\n", "y\n"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed and "term-introduced" not in _codes(rr)
+
+
+def test_selective_integrate_by_workspace_path(make_repo):
+    repo = make_repo({"app/zorblax/A.php": "<?php\n", "b.php": "<?php\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "app/ProductX/A.php").write_text("<?php // a\n")
+    (p.ws / "b.php").write_text("<?php // b\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo, only_paths=("app/ProductX/A.php",))
+    assert not res.aborted, res.reason
+    assert res.selected == ["app/ProductX/A.php"]
+    assert res.left_in_workspace == ["b.php"]
+    assert (repo / "app/zorblax/A.php").read_text() == "<?php // a\n"
+    assert (repo / "b.php").read_text() == "<?php\n"
+
+
+def test_selective_integrate_by_workspace_dir_and_glob(make_repo):
+    repo = make_repo({"app/zorblax/A.php": "<?php\n", "b.php": "<?php\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "app/ProductX/A.php").write_text("<?php // a\n")
+    (p.ws / "b.php").write_text("<?php // b\n")
+    for pattern in ("app/ProductX", "app/Product*/*.php"):
+        rr = review_session(p.session, p.cfg, p.scanner)
+        from ai_safe.selection import match_only
+
+        chosen, unmatched = match_only((pattern,), [c.path for c in rr.changes])
+        assert unmatched == [] and chosen == {"app/ProductX/A.php"}
+        rr.select(chosen)
+        assert [c.key for c in rr.plan] == ["app/ProductX/A.php"]
+    # the original form matches nothing
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo, only_paths=("app/zorblax",))
+    assert res.aborted and res.usage_error
+
+
+def _placeholder_line_conflict_codes(make_repo, fake, key: str, cfg, name: str) -> set[str]:
+    pw = fake.password()
+    repo = make_repo({".env.example": "", "config.php": f"<?php ${key}_DB_PASSWORD = '{pw}';\n$y = 1;\n",
+                      "ai-safe.terms.yaml": TERMS}, name=name)
+    p = prepare(repo, cfg)
+    f = p.ws / "config.php"
+    text = f.read_text()
+    assert "${AI_SAFE_SECRET_" in text and pw not in text
+    f.write_text(text.replace("';\n", "'; // edited\n", 1))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert not rr.passed
+    return _codes(rr, blocking_only=True)
+
+
+def test_credential_placeholder_line_still_conflicts(make_repo, fake):
+    with_terms = _placeholder_line_conflict_codes(make_repo, fake, "ZORBLAX", terms_cfg(), "on")
+    today = _placeholder_line_conflict_codes(make_repo, fake, "APP", builtin_config(), "off")
+    assert with_terms == today and with_terms & {"conflict", "placeholder-in-new-code"}
+
+
+def test_edited_credential_line_blocks_without_leaking_terms(make_repo, fake):
+    pw = fake.password()
+    repo = make_repo({".env.example": "", "config.php": f"<?php $ZORBLAX_DB_PASSWORD = '{pw}';\n",
+                      "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "config.php"
+    f.write_text(f.read_text().replace("<?php ", "<?php  "))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert not rr.passed and rr.plan == []
+    assert "zorblax" not in json.dumps(rr.public()).lower()
+
+
+def test_resync_keeps_term_map(make_repo):
+    from ai_safe.resync import resync
+
+    repo = make_repo({"app/zorblax/A.php": "<?php\n$a = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    before = load_term_map(p.session.state_path)
+    (p.ws / "app/ProductX/A.php").write_text("<?php\n$a = 2;\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    out = resync(p.session, p.cfg, p.store, p.scanner, p.salt, discard=False, passphrase=None)
+    assert out.ok, out.reason
+    after = load_term_map(p.session.state_path)
+    assert after is not None and after.paths == before.paths and after.dirs == before.dirs
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed and rr.changes == []
+    assert (p.ws / "app/ProductX/A.php").read_text() == "<?php\n$a = 2;\n"
+
+
+def test_disabled_feature_review_unchanged(make_repo):
+    repo = make_repo({"a.php": "<?php\n$zorblax = 1;\n"})
+    p = prepare(repo)
+    (p.ws / "a.php").write_text("<?php\n$zorblax = 2;\n// Zorblax\n")
+    (p.ws / "Zorblax.php").write_text("<?php\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed
+    assert sorted((c.path, c.ws_path, c.key) for c in rr.plan) == [
+        ("Zorblax.php", None, "Zorblax.php"), ("a.php", None, "a.php")]
+    assert "term-introduced" not in _codes(rr)
+
+
+def test_new_file_in_original_ignored_dir_is_flagged(make_repo):
+    # git check-ignore must see the ORIGINAL path, not the workspace one.
+    repo = make_repo({".gitignore": "Zorblax_cache/\n", "a.txt": "x\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "ProductX_cache").mkdir()
+    (p.ws / "ProductX_cache/x.txt").write_text("x\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    issue = next(i for i in rr.issues if i.code == "ignored-path")
+    assert issue.path == "ProductX_cache/x.txt" and not rr.passed
+
+
+def test_original_changed_reported_with_workspace_path(make_repo):
+    repo = make_repo({"app/zorblax/A.php": "<?php\n$a = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (repo / "app/zorblax/A.php").write_text("<?php\n$a = 9;\n")
+    (p.ws / "app/ProductX/A.php").write_text("<?php\n$a = 2;\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    issue = next(i for i in rr.issues if i.code == "original-changed")
+    assert issue.path == "app/ProductX/A.php" and not rr.passed
+
+
+def test_two_workspace_paths_onto_one_original_blocked(make_repo):
+    # The AI writes the term into a path: both files would land on the same original path.
+    repo = make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "ProductX.txt").write_text("one\n")
+    (p.ws / "Zorblax.txt").write_text("two\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert not rr.passed and rr.plan == []
+    assert {i.path for i in rr.issues if i.code == "path-collision"} == {"ProductX.txt", "Zorblax.txt"}
+    assert any(i.code == "term-introduced" and i.path == "Zorblax.txt" for i in rr.issues)
+
+
+def test_workspace_path_mapping_to_unsafe_original_blocked(make_repo):
+    terms = "terms:\n  - term: .git\n    replacement: Gitdir\n"
+    repo = make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": terms})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "Gitdir").mkdir()
+    (p.ws / "Gitdir/hooks.txt").write_text("x\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert not rr.passed and rr.plan == []
+    issue = next(i for i in rr.issues if i.code == "unsafe-target")
+    assert issue.path == "Gitdir/hooks.txt" and ".git" not in issue.message
+
+
+def test_ai_line_with_host_placeholder_and_term_restored(make_repo):
+    import re
+
+    repo = make_repo({"app/Db.php": "<?php\n$zorblaxHost = 'db-prod-mysql-01.internal.corpqzx.net';\n$port = 1;\n",
+                      "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "app/Db.php"
+    text = f.read_text()
+    ph = re.search(r"\$\{AI_SAFE_HOST_[A-Z0-9_]+\}", text).group(0)
+    f.write_text(text.replace("$port = 1;", f"$port = 2;\n// ProductX talks to {ph}"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed, [i.public() for i in rr.issues if i.severity.blocking]
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "app/Db.php").read_text() == (
+        "<?php\n$zorblaxHost = 'db-prod-mysql-01.internal.corpqzx.net';\n$port = 2;\n"
+        "// Zorblax talks to db-prod-mysql-01.internal.corpqzx.net\n")
+
+
+def test_term_restorer_reverses_before_infra_restore():
+    from ai_safe.credential_map import InfraEntry
+    from ai_safe.review import _term_restorer
+
+    # A restored host that happens to contain the replacement must stay as it was.
+    restore = [InfraEntry("${AI_SAFE_HOST_A}", "${AI_SAFE_HOST_A}", "ProductX.corp.net", "host")]
+    ws_line = "ProductX at ${AI_SAFE_HOST_A}\n"
+    convert = _term_restorer(ws_line, TermMapper(rules()), restore)
+    assert convert("ProductX at ProductX.corp.net\n") == "Zorblax at ProductX.corp.net\n"
+    assert _term_restorer(ws_line, TermMapper(rules()), [])("ProductX\n") == "Zorblax\n"
+
+
+def test_picker_rows_and_dependency_warnings_use_workspace_paths(make_repo):
+    from ai_safe.selection import build_rows, dependency_warnings
+
+    repo = make_repo({"app/zorblax/A.php": "<?php\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "app/ProductX/A.php").write_text("<?php\nrequire __DIR__ . '/B.php';\n")
+    (p.ws / "app/ProductX/B.php").write_text("<?php\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    rows = {r.label: r for r in build_rows(rr)}
+    assert rows["app/ProductX/A.php"].selectable and rows["app/ProductX/B.php"].selectable
+    rr.select({"app/ProductX/A.php"})
+    warn = dependency_warnings(rr)
+    assert [(i.path, i.message) for i in warn] == [
+        ("app/ProductX/A.php", "references app/ProductX/B.php, which the AI added but is not selected - it stays in the workspace")]
+
+
+def test_review_fails_closed_on_tampered_term_map(make_repo):
+    p = prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    (p.session.state_path / TERM_MAP_FILE).write_text("{not json")
+    (p.ws / "a.txt").write_text("y\n")
+    with pytest.raises(SecurityError):
+        review_session(p.session, p.cfg, p.scanner)

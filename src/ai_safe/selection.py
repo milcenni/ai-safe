@@ -96,7 +96,7 @@ def _review_note(issues: list[Issue]) -> str:
 def build_rows(report: ReviewReport) -> list[Row]:
     """One row per change; a rename pair is one row. Rows that review never integrates
     (manual binary/mode-only, tool metadata, Git metadata, excluded, ...) are not selectable."""
-    planned = {p.path for p in report.candidates}
+    planned = {p.key for p in report.candidates}
     by_path: dict[str, list[Issue]] = {}
     for i in report.issues:
         by_path.setdefault(i.path, []).append(i)
@@ -257,13 +257,14 @@ def dependency_warnings(report: ReviewReport) -> list[Issue]:
             text = p.source.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        suffix = PurePosixPath(p.path).suffix.lower()
+        path = p.key  # workspace path, like ``added`` and the source text
+        suffix = PurePosixPath(path).suffix.lower()
         refs: set[str] = set()
-        if is_php(p.path):
-            refs = _php_refs(p.path, text, added)
+        if is_php(path):
+            refs = _php_refs(path, text, added)
         elif suffix in _JS_SUFFIXES:
-            refs = _js_refs(p.path, text, added)
+            refs = _js_refs(path, text, added)
         for dep in sorted(refs):
-            issues.append(Issue(Severity.WARNING, "unselected-dependency", p.path,
+            issues.append(Issue(Severity.WARNING, "unselected-dependency", path,
                                 f"references {dep}, which the AI added but is not selected - it stays in the workspace"))
     return issues

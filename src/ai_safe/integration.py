@@ -107,19 +107,20 @@ def _record_header(selected: list[str], left: list[str], partial: bool) -> str:
 
 def _record_integrated(session: Session, done: list[PlannedChange], salt: bytes) -> None:
     """Remember what was written so a later review compares these files against the
-    integrated content (not the old snapshot) and resync does not count them as pending."""
+    integrated content (not the old snapshot) and resync does not count them as pending.
+    Keyed by workspace path (``PlannedChange.key``), like the review baseline."""
     if not done:
         return
     ensure_private_dir(session.integrated_dir)
     for p in done:
-        overlay = session.integrated_dir / overlay_name(p.path)
+        overlay = session.integrated_dir / overlay_name(p.key)
         if p.kind == "delete":
             if os.path.lexists(overlay):
                 overlay.unlink()
-            session.integrated_files[p.path] = DELETED
+            session.integrated_files[p.key] = DELETED
             continue
         write_private_file(overlay, p.source if p.source is not None else b"", mode=0o700 if p.source_mode & 0o111 else 0o600)
-        session.integrated_files[p.path] = keyed_digest(p.content, salt)
+        session.integrated_files[p.key] = keyed_digest(p.content, salt)
 
 
 def _validate_targets(plan: list[PlannedChange], repo: Path, cfg: AISafeConfig) -> None:
@@ -220,7 +221,7 @@ def integrate(
         result.aborted, result.reason = True, "review found blocking issues"
         return result
     plan = review.plan
-    result.selected = sorted(review.selected) if review.selected is not None else sorted(p.path for p in plan)
+    result.selected = sorted(review.selected) if review.selected is not None else sorted(p.key for p in plan)
     result.left_in_workspace = review.left_out()
     if not plan:
         result.aborted, result.reason = True, "no integratable changes"
@@ -259,7 +260,7 @@ def integrate(
                     if keyed_digest(target.read_bytes(), salt) != p.original_digest:
                         raise SecurityError(f"original file changed during integration: {p.path}")
                     target.unlink()
-                    result.deleted.append(p.path)
+                    result.deleted.append(p.key)
                     done.append(p)
                 continue
             if not p.is_new:
@@ -269,7 +270,7 @@ def integrate(
             target.parent.mkdir(parents=True, exist_ok=True)
             safe_join(repo, p.path)
             atomic_write(target, p.content, p.mode or 0o644)
-            result.applied.append(p.path)
+            result.applied.append(p.key)
             done.append(p)
     finally:
         # Even when a later file aborts, the files already written are recorded.

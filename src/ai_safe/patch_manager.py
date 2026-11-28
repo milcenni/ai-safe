@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import difflib
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -191,10 +192,25 @@ class _Alignment:
         return None
 
 
-def map_to_original(snapshot_text: str, workspace_text: str, original_text: str, path: str) -> MappedResult:
+TERM_LINE_COUNT_CONFLICT = "term mapping changed the line count - apply manually"
+
+
+def map_to_original(snapshot_text: str, workspace_text: str, original_text: str, path: str, *,
+                    align_text: str | None = None, convert_new: Callable[[str], str] | None = None) -> MappedResult:
+    """Apply the AI's snapshot -> workspace hunks to ``original_text``.
+
+    ``align_text`` (term mapping) replaces the original for the alignment only: the
+    forward-mapped original lines up with the snapshot exactly, while the output is still
+    assembled from the original lines. It must have the original's line count (fail closed).
+    ``convert_new`` is applied to every AI-written line (term reverse mapping)."""
     snap = snapshot_text.splitlines(keepends=True)
     orig = original_text.splitlines(keepends=True)
-    align = _Alignment(snap, orig)
+    aligned = orig
+    if align_text is not None:
+        aligned = align_text.splitlines(keepends=True)
+        if len(aligned) != len(orig):
+            return MappedResult(text=None, conflicts=[(1, TERM_LINE_COUNT_CONFLICT)])
+    align = _Alignment(snap, aligned)
     hunks = compute_hunks(snapshot_text, workspace_text)
     result = MappedResult(text=None, credential_lines_original=set(align.secret_original_lines))
     edits: list[tuple[int, int, list[str]]] = []
@@ -219,7 +235,7 @@ def map_to_original(snapshot_text: str, workspace_text: str, original_text: str,
                 line_no,
                 "hardcoded credential removed by AI change - make sure the value is supplied via environment/secret manager",
             ))
-        edits.append((o1, o2, h.new_lines))
+        edits.append((o1, o2, [convert_new(line) for line in h.new_lines] if convert_new else h.new_lines))
     if result.conflicts:
         return result
     out = list(orig)

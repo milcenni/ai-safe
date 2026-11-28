@@ -29,6 +29,7 @@ import hashlib
 import os
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -60,6 +61,7 @@ from ai_safe.security import (
     secure_remove_tree,
     sha256_bytes,
 )
+from ai_safe.terms import TermMap, TermMapper, load_term_map
 from ai_safe.verifier import known_secret_hits
 from ai_safe.workspace import Session, SessionStore, generated_paths
 
@@ -88,6 +90,13 @@ class PlannedChange:
     original_digest: str | None = None
     source: bytes | None = field(default=None, repr=False)  # reviewed workspace bytes (new review baseline)
     source_mode: int = 0o644
+    # Term mapping: the workspace path when it differs from ``path`` (the original path).
+    ws_path: str | None = None
+
+    @property
+    def key(self) -> str:
+        """The workspace path: what review, selection and integration state are keyed by."""
+        return self.ws_path or self.path
 
 
 @dataclass
@@ -126,14 +135,14 @@ class ReviewReport:
             if old in sel or new in sel:
                 sel |= {old, new}
         self.selected = sel
-        self.plan = [p for p in self.candidates if p.path in sel] if self.passed else []
+        self.plan = [p for p in self.candidates if p.key in sel] if self.passed else []
         return sel
 
     def left_out(self) -> list[str]:
         """Changed paths that the plan does not integrate, other than tool metadata
         that review always skips (``is_tool_metadata``). Empty means the plan
         integrates every AI change (e.g. no ``manual`` binary/mode-only change)."""
-        planned = {p.path for p in self.plan}
+        planned = {p.key for p in self.plan}
         return [c.path for c in self.changes if c.path not in planned and not is_tool_metadata(c.path)]
 
     def add(self, severity: Severity, code: str, path: str, message: str, line: int | None = None) -> None:
@@ -144,7 +153,7 @@ class ReviewReport:
             "session_id": self.session_id,
             "passed": self.passed,
             "changes": [{"path": c.path, "kind": c.kind} for c in self.changes],
-            "integratable": [{"path": p.path, "action": p.kind} for p in self.plan],
+            "integratable": [{"path": p.key, "action": p.kind} for p in self.plan],
             "renames": [{"from": a, "to": b} for a, b in self.renames],
             **({"selected": sorted(self.selected)} if self.selected is not None else {}),
             "skipped": self.skipped,
@@ -227,7 +236,12 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
         raise SecurityError("workspace missing - nothing to review")
 
     manifest = session.load_manifest()
-    manifest_files = {f["path"]: f for f in manifest.get("files", [])}
+    # Keyed by workspace path (``ws_path`` is set when term mapping renamed the file).
+    manifest_files = {f.get("ws_path") or f["path"]: f for f in manifest.get("files", [])}
+    tm = load_term_map(session.state_path)  # None: term mapping was off for this session
+
+    def to_original(ws_path: str) -> str:
+        return tm.to_original(ws_path) if tm is not None else ws_path
     baseline, integrated = load_baseline(session)
     # What the original must still hold: the sanitized original, or what integration wrote.
     expected: dict[str, str | None] = {p: e.get("original_digest") for p, e in manifest_files.items()}
@@ -247,8 +261,9 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
 
     added_paths = [c.path for c in changes if c.kind == "added"]
     try:
-        safe_added = [p for p in added_paths if _safe(p)]
-        ignored = ignored_in_original(repo, safe_added, cfg.scanner.ignored_skip_dirs)
+        safe_added = {p: to_original(p) for p in added_paths if _safe(p)}
+        ignored_orig = ignored_in_original(repo, list(safe_added.values()), cfg.scanner.ignored_skip_dirs)
+        ignored = {p for p, orig in safe_added.items() if orig in ignored_orig}
     except SecurityError:
         ignored = set(added_paths)
 
@@ -307,11 +322,20 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
             report.add(Severity.ERROR, "ignored-path", path,
                        "new file in a path the original repository ignores - it would be invisible to git status/diff")
             continue
+        orig = to_original(path)
+        if orig != path and not _allowed_target(orig, excludes):
+            report.add(Severity.ERROR, "unsafe-target", path,
+                       "path maps back to an original path that is never written (unsafe, sensitive, Git metadata "
+                       "or ai-safe/security tooling) - apply manually")
+            continue
         if is_sensitive_config(path) or PurePosixPath(path).name in _IGNORE_FILES:
             report.add(Severity.WARNING, "sensitive-config", path, "sensitive configuration/build/CI file changed - review carefully before integrating")
+        if tm is not None and ch.kind == "added":
+            for rule in sorted({r for part in path.split("/") for _line, r in tm.mapper.leftovers(part)}):
+                report.add(Severity.WARNING, "term-introduced", path, f"AI wrote the original text of rule #{rule} in the path")
 
         if ch.kind == "deleted":
-            _review_deletion(report, ch, manifest_files, expected, cfg, repo, salt)
+            _review_deletion(report, ch, manifest_files, expected, cfg, repo, salt, orig=orig)
             continue
 
         new_bytes = ch.new.data if ch.new else None
@@ -348,6 +372,8 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
                                            restorable={e.placeholder for e in restore})
             blocked |= _infra_checks(report, path, old_text, new_text, infra_map, infra_cfg)
             blocked |= _hidden_char_checks(report, path, old_text, new_text)
+            if tm is not None:
+                _term_checks(report, path, old_text, new_text, tm.mapper)
             if PurePosixPath(path).name == ".gitignore":
                 blocked |= _ignore_rule_checks(report, path, old_text, new_text)
         if blocked:
@@ -355,17 +381,57 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
         if ch.kind == "added":
             if path.startswith("."):
                 report.add(Severity.INFO, "hidden-file", path, "new hidden file")
-            _plan_added(report, path, new_bytes, ch, repo, restore=restore)
+            _plan_added(report, path, new_bytes, ch, repo, restore=restore, orig=orig, tm=tm)
         elif ch.kind in ("modified", "mode_changed"):
-            _plan_modified(report, path, new_bytes, new_text, ch, expected, repo, salt, restore=restore)
+            _plan_modified(report, path, new_bytes, new_text, ch, expected, repo, salt, restore=restore, orig=orig, tm=tm)
 
     if php_changes:
         _php_dataflow_checks(report, baseline, php_changes, ast=scanner.php_ast)
     if scanner.gitleaks and gitleaks_inputs:
         _gitleaks_on_changes(report, scanner, gitleaks_inputs)
+    if tm is not None:
+        _target_collisions(report)
     report.renames = detect_renames(changes)
     report.plan = list(report.candidates) if report.passed else []
     return report
+
+
+def _allowed_target(orig: str, excludes) -> bool:
+    """Whether an original path that term mapping produced may be written at all. The
+    workspace path passed every check; its original form must pass them too."""
+    try:
+        safe_relpath(orig)
+    except SecurityError:
+        return False
+    return not (HIDDEN_CHARS_RE.search(orig) or is_git_metadata_path(orig) or orig == MARKER_FILE
+                or claude_path_policy(orig) is ClaudePath.INSTALL or is_tool_metadata(orig)
+                or is_security_tool_file(orig) or sensitive_match(orig, excludes))
+
+
+def _target_collisions(report: ReviewReport) -> None:
+    """Two workspace paths that map back to one original path (the AI wrote a term into a
+    path): neither is integrated (fail closed)."""
+    by_target: dict[str, list[PlannedChange]] = {}
+    for p in report.candidates:
+        by_target.setdefault(p.path, []).append(p)
+    clashing = {id(p) for group in by_target.values() if len(group) > 1 for p in group}
+    for p in report.candidates:
+        if id(p) in clashing:
+            report.add(Severity.ERROR, "path-collision", p.key,
+                       "another workspace path maps to the same original path - apply manually")
+    report.candidates = [p for p in report.candidates if id(p) not in clashing]
+
+
+def _term_checks(report: ReviewReport, path: str, old_text: str, new_text: str, mapper: TermMapper) -> None:
+    """Terms the AI wrote itself (it may know them from the developer). Integration keeps
+    them; the developer should know. Messages name the rule, never the term."""
+    hits = mapper.leftovers(new_text)
+    if not hits:
+        return
+    added = _added_lines(old_text, new_text)
+    for line, rule in sorted(set(hits)):
+        if line in added:
+            report.add(Severity.WARNING, "term-introduced", path, f"AI wrote the original text of rule #{rule}", line)
 
 
 def _safe(path: str) -> bool:
@@ -514,7 +580,8 @@ def _ignore_rule_checks(report: ReviewReport, path: str, old_text: str, new_text
 
 
 def _review_deletion(report: ReviewReport, ch: FileChange, manifest_files: dict, expected: dict[str, str | None],
-                     cfg: AISafeConfig, repo: Path, salt: bytes) -> None:
+                     cfg: AISafeConfig, repo: Path, salt: bytes, *, orig: str | None = None) -> None:
+    orig = orig or ch.path
     entry = manifest_files.get(ch.path) or {}
     if not cfg.integration.allow_deletions:
         report.add(Severity.ERROR, "deletion", ch.path, "file deletion not allowed (integration.allow_deletions=false)")
@@ -522,7 +589,7 @@ def _review_deletion(report: ReviewReport, ch: FileChange, manifest_files: dict,
     if PurePosixPath(ch.path).name == ".gitignore":
         report.add(Severity.ERROR, "ignore-weakened", ch.path, "AI deleted an ignore file - apply manually if intended")
         return
-    target = repo / ch.path
+    target = repo / orig
     if not target.is_file() or target.is_symlink():
         report.skipped.append(f"{ch.path} (already absent from the original)")
         return
@@ -533,29 +600,54 @@ def _review_deletion(report: ReviewReport, ch: FileChange, manifest_files: dict,
         return
     if entry.get("action") == "sanitized":
         report.add(Severity.WARNING, "credential-file-deleted", ch.path, "AI deleted a file that contains original credentials - review carefully")
-    report.candidates.append(PlannedChange(ch.path, "delete", original_digest=digest))
+    report.candidates.append(PlannedChange(orig, "delete", original_digest=digest, ws_path=_ws_path(orig, ch.path)))
 
 
-def _restore_bytes(data: bytes, restore) -> bytes:
-    if not restore or is_binary(data):
+def _ws_path(orig: str, ws_path: str) -> str | None:
+    return ws_path if ws_path != orig else None
+
+
+def _term_restorer(new_text: str, mapper: TermMapper, restore) -> Callable[[str], str]:
+    """``convert_new`` for AI-written lines. Terms are reversed BEFORE infrastructure
+    restore (placeholder and pseudonym spans are protected from the mapper; restored host
+    names would not be). The hunks arrive infra-restored, so each restored line is looked
+    up in the AI's own (workspace) form."""
+    if not restore:
+        return mapper.reverse_text
+    by_restored: dict[str, str] = {}
+    for line in new_text.splitlines(keepends=True):
+        by_restored.setdefault(restore_infra(line, restore), restore_infra(mapper.reverse_text(line), restore))
+    return lambda line: by_restored[line] if line in by_restored else mapper.reverse_text(line)
+
+
+def _restore_bytes(data: bytes, restore, mapper: TermMapper | None = None) -> bytes:
+    if (not restore and mapper is None) or is_binary(data):
         return data
-    return restore_infra(data.decode("utf-8"), restore).encode("utf-8")
+    text = data.decode("utf-8")
+    if mapper is not None:
+        text = mapper.reverse_text(text)  # before infra restore (placeholder spans are protected)
+    return restore_infra(text, restore).encode("utf-8")
 
 
-def _plan_added(report: ReviewReport, path: str, data: bytes, ch: FileChange, repo: Path, restore=()) -> None:
-    target = repo / path
+def _plan_added(report: ReviewReport, path: str, data: bytes, ch: FileChange, repo: Path, restore=(), *,
+                orig: str | None = None, tm: TermMap | None = None) -> None:
+    orig = orig or path
+    target = repo / orig
     if target.exists() or target.is_symlink():
         report.add(Severity.ERROR, "would-overwrite", path,
                    "new file would overwrite an existing original file that was not shared with the AI (excluded or ignored)")
         return
     mode = 0o755 if (ch.new and ch.new.mode & 0o100) else 0o644
-    report.candidates.append(PlannedChange(path, "write", _restore_bytes(data, restore), mode, is_new=True, source=data,
-                                           source_mode=ch.new.mode if ch.new else mode))
+    report.candidates.append(PlannedChange(orig, "write", _restore_bytes(data, restore, tm.mapper if tm else None), mode,
+                                           is_new=True, source=data, source_mode=ch.new.mode if ch.new else mode,
+                                           ws_path=_ws_path(orig, path)))
 
 
 def _plan_modified(report: ReviewReport, path: str, data: bytes, new_text: str | None, ch: FileChange,
-                   expected: dict[str, str | None], repo: Path, salt: bytes, restore=()) -> None:
-    target = repo / path
+                   expected: dict[str, str | None], repo: Path, salt: bytes, restore=(), *,
+                   orig: str | None = None, tm: TermMap | None = None) -> None:
+    orig = orig or path
+    target = repo / orig
     if not target.is_file() or target.is_symlink():
         report.add(Severity.ERROR, "original-missing", path, "original file is missing or not a regular file")
         return
@@ -570,18 +662,26 @@ def _plan_modified(report: ReviewReport, path: str, data: bytes, new_text: str |
         report.add(Severity.WARNING, "manual", path, "binary or mode-only change is not integrated automatically")
         return
     snap_text = ch.old.data.decode("utf-8") if ch.old and ch.old.data is not None else ""
+    orig_text = orig_bytes.decode("utf-8")
+    term_kwargs = {}
+    if tm is not None:
+        # Approach 2: align against the forward-mapped original (deterministic, same line count),
+        # so unchanged lines keep the original's exact text and casing.
+        term_kwargs = {"align_text": tm.mapper.apply_text(orig_text),
+                       "convert_new": _term_restorer(new_text, tm.mapper, restore)}
     # Infrastructure placeholders are restored first, so host-only lines align with the original.
     mapped = map_to_original(restore_infra(snap_text, restore), restore_infra(new_text, restore),
-                             orig_bytes.decode("utf-8"), path)
+                             orig_text, path, **term_kwargs)
     for line, msg in mapped.conflicts:
         report.add(Severity.ERROR, "conflict", path, msg, line)
     for line, msg in mapped.warnings:
         report.add(Severity.WARNING, "credential-removed", path, msg, line)
     if mapped.text is None:
         return
-    report.candidates.append(PlannedChange(path, "write", mapped.text.encode("utf-8"), mode, False,
-                                           orig_bytes.decode("utf-8"), mapped.credential_lines_original, digest,
-                                           source=data, source_mode=ch.new.mode if ch.new else mode))
+    report.candidates.append(PlannedChange(orig, "write", mapped.text.encode("utf-8"), mode, False,
+                                           orig_text, mapped.credential_lines_original, digest,
+                                           source=data, source_mode=ch.new.mode if ch.new else mode,
+                                           ws_path=_ws_path(orig, path)))
 
 
 def _gitleaks_on_changes(report: ReviewReport, scanner: Scanner, items: list[tuple[str, bytes]]) -> None:
@@ -596,6 +696,6 @@ def _gitleaks_on_changes(report: ReviewReport, scanner: Scanner, items: list[tup
             if f is None:
                 continue
             report.add(Severity.ERROR, "gitleaks", f.file, f"gitleaks: credential in AI change ({f.rule_id}, {f.category.value})", f.line)
-            report.candidates = [p for p in report.candidates if p.path != f.file]
+            report.candidates = [p for p in report.candidates if p.key != f.file]
     finally:
         secure_remove_tree(tmp, shred=True)
