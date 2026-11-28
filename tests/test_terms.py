@@ -185,3 +185,41 @@ def test_space_warning_text_and_no_warning_for_multiword_term(tmp_path):
         "rule #1: replacement contains whitespace but the term does not "
         "(identifiers and paths will contain spaces)"
     ]
+
+
+@pytest.mark.parametrize("rules", [
+    [(" Zorblax", "ProductX"), ("Zorblax", "ProductY")],  # padded duplicate of another term
+    [("Zorblax ", "ProductX")],                           # trailing whitespace in term
+    [("Zorblax", " ProductX")],             # leading whitespace in replacement
+    [("Zorblax", "ProductX\t")],            # trailing whitespace in replacement
+])
+def test_padded_term_or_replacement_rejected(tmp_path, rules):
+    write_terms(tmp_path, rules)
+    with pytest.raises(ConfigError) as e:
+        load_terms(tmp_path)
+    assert "rule #" in str(e.value)
+    assert all(t.strip().lower() not in str(e.value).lower() for t, _ in rules)
+    assert all(r.strip().lower() not in str(e.value).lower() for _, r in rules)
+
+
+@pytest.mark.parametrize("entry", ["", "   ", "zorblax\n-cli", "zorblax\r-cli", "zorblax-${X}"])
+def test_invalid_except_entry_rejected(tmp_path, entry):
+    data = {"terms": [{"term": "Zorblax", "replacement": "ProductX", "except": ["zorblax-ok", entry]}]}
+    (tmp_path / TERMS_FILENAME).write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ConfigError) as e:
+        load_terms(tmp_path)
+    assert "rule #1: invalid except entry" in str(e.value)
+    assert "zorblax" not in str(e.value).lower()
+
+
+def test_terms_path_is_directory_raises(tmp_path):
+    (tmp_path / TERMS_FILENAME).mkdir()
+    with pytest.raises(ConfigError):
+        load_terms(tmp_path)
+
+
+def test_terms_file_with_invalid_utf8_raises(tmp_path):
+    (tmp_path / TERMS_FILENAME).write_bytes(b"terms:\n  - term: Zorbl\xff\xfeax\n    replacement: ProductX\n")
+    with pytest.raises(ConfigError) as e:
+        load_terms(tmp_path)
+    assert "zorbl" not in str(e.value).lower()

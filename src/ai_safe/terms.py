@@ -41,6 +41,8 @@ def _rule_errors(n: int, rule: TermRule) -> list[str]:
     term, repl = rule.term, rule.replacement
     if len(term.strip()) < 2:
         errors.append(f"rule #{n}: term must be at least 2 characters long")
+    if term != term.strip():
+        errors.append(f"rule #{n}: term must not start or end with whitespace")
     if any(c in term for c in _NEWLINES):
         errors.append(f"rule #{n}: term must not contain a line break")
     if "\x00" in term:
@@ -49,6 +51,8 @@ def _rule_errors(n: int, rule: TermRule) -> list[str]:
         errors.append(f"rule #{n}: term must not contain '${{'")
     if not repl.strip():
         errors.append(f"rule #{n}: replacement must not be empty")
+    elif repl != repl.strip():
+        errors.append(f"rule #{n}: replacement must not start or end with whitespace")
     if any(c in repl for c in _NEWLINES):
         errors.append(f"rule #{n}: replacement must not contain a line break")
     if any(c in repl for c in _FORBIDDEN_IN_REPLACEMENT):
@@ -59,6 +63,10 @@ def _rule_errors(n: int, rule: TermRule) -> list[str]:
         contains_own = term in repl if rule.case_sensitive else term.casefold() in repl.casefold()
         if contains_own:
             errors.append(f"rule #{n}: replacement must not contain its own term")
+    for entry in rule.except_:
+        if not entry.strip() or any(c in entry for c in _NEWLINES) or _PLACEHOLDER_START in entry:
+            errors.append(f"rule #{n}: invalid except entry")
+            break
     return errors
 
 
