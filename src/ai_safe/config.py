@@ -60,6 +60,8 @@ MANDATORY_EXCLUDES: tuple[str, ...] = (
     ".ai-safe/",
     # ai-safe's own per-project data under .claude/
     ".claude/ai-safe/",
+    # term mapping rules (experimental): lists the very terms to hide
+    "ai-safe.terms.yaml",
 )
 
 DEFAULT_EXCLUDES: tuple[str, ...] = (
@@ -205,6 +207,12 @@ class InfrastructureConfig(_Strict):
         return out
 
 
+class TermsConfig(_Strict):
+    """Term mapping (EXPERIMENTAL): rules live in ``ai-safe.terms.yaml``."""
+
+    enabled: bool = False
+
+
 class SanitizationConfig(_Strict):
     exclude: list[str] = Field(default_factory=lambda: list(DEFAULT_EXCLUDES))
     include_ignored_files: bool = False
@@ -218,6 +226,7 @@ class SanitizationConfig(_Strict):
     usernames: UsernameConfig = Field(default_factory=UsernameConfig)
     identifiers: IdentifierConfig = Field(default_factory=IdentifierConfig)
     infrastructure: InfrastructureConfig = Field(default_factory=InfrastructureConfig)
+    terms: TermsConfig = Field(default_factory=TermsConfig)
 
     @field_validator("exclude")
     @classmethod
@@ -453,6 +462,8 @@ sanitization:
     buckets: true
     cloud_resource_ids: true
     restore_on_integrate: true
+  # terms:                   # EXPERIMENTAL - see README "Term mapping"
+  #   enabled: false         # true = replace project/company names listed in ai-safe.terms.yaml
   placeholders:
     enabled: true
     deterministic: true
