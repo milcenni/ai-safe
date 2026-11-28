@@ -1,4 +1,4 @@
-"""Term mapping (EXPERIMENTAL): rules file model and loader.
+"""Term mapping (EXPERIMENTAL): rules file model, loader and matcher.
 
 The rules file ``ai-safe.terms.yaml`` lists project or company names
 (*terms*) and the neutral names (*replacements*) the AI workspace should use
@@ -12,6 +12,9 @@ may itself contain a term.
 
 from __future__ import annotations
 
+import bisect
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +22,8 @@ import yaml
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 
 from ai_safe.config import ConfigError, _Strict
+from ai_safe.infra import PSEUDONYM_RE
+from ai_safe.security import ANY_PLACEHOLDER_RE
 
 TERMS_FILENAME = "ai-safe.terms.yaml"
 
@@ -156,3 +161,215 @@ def rule_warnings(rules: list[TermRule]) -> list[str]:
                 "(identifiers and paths will contain spaces)"
             )
     return warnings
+
+
+# ---------------------------------------------------------------------------
+# Matcher
+# ---------------------------------------------------------------------------
+
+_WHITESPACE_RUN_RE = re.compile(r"\s+")
+_NEWLINE_RE = re.compile("\n")
+
+
+@dataclass(frozen=True)
+class TermMatch:
+    start: int
+    end: int
+    rule: int  # 0-based index into the rules list
+
+
+def _letter_digit(a: str, b: str) -> bool:
+    return (a.isalpha() and b.isdigit()) or (a.isdigit() and b.isalpha())
+
+
+def _left_boundary(text: str, s: int) -> bool:
+    if s == 0:
+        return True
+    prev, cur = text[s - 1], text[s]
+    return (
+        not prev.isalnum()
+        or ((prev.islower() or prev.isdigit()) and cur.isupper())
+        or _letter_digit(prev, cur)
+    )
+
+
+def _right_boundary(text: str, e: int) -> bool:
+    if e == len(text):
+        return True
+    last, nxt = text[e - 1], text[e]
+    return (
+        not nxt.isalnum()
+        or (last.islower() and nxt.isupper())
+        or (last.isupper() and nxt.isupper() and e + 1 < len(text) and text[e + 1].islower())
+        or _letter_digit(last, nxt)
+    )
+
+
+def _word_pattern(words: list[str], gap: str, case_sensitive: bool) -> re.Pattern[str]:
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return re.compile(gap.join(re.escape(w) for w in words), flags)
+
+
+class _Spans:
+    """Sorted, merged ``[start, end)`` intervals with an overlap test."""
+
+    def __init__(self, spans: list[tuple[int, int]]) -> None:
+        merged: list[list[int]] = []
+        for s, e in sorted(spans):
+            if merged and s <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], e)
+            else:
+                merged.append([s, e])
+        self._starts = [s for s, _ in merged]
+        self._ends = [e for _, e in merged]
+
+    def overlaps(self, s: int, e: int) -> bool:
+        i = bisect.bisect_left(self._ends, s + 1)  # first span ending after s
+        return i < len(self._starts) and self._starts[i] < e
+
+
+def _protected_spans(text: str) -> list[tuple[int, int]]:
+    spans = [m.span() for m in ANY_PLACEHOLDER_RE.finditer(text)]
+    spans += [m.span() for m in PSEUDONYM_RE.finditer(text)]
+    return spans
+
+
+def _literal_spans(text: str, literals: list[str]) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for lit in literals:
+        i = text.find(lit)
+        while i != -1:
+            spans.append((i, i + len(lit)))
+            i = text.find(lit, i + 1)
+    return spans
+
+
+def _newlines(text: str) -> list[int]:
+    return [m.start() for m in _NEWLINE_RE.finditer(text)]
+
+
+def _line_no(newlines: list[int], pos: int) -> int:
+    return bisect.bisect_left(newlines, pos) + 1
+
+
+class TermMapper:
+    """Boundary-aware forward (term -> replacement) and reverse matcher.
+
+    Text matched by ``ANY_PLACEHOLDER_RE`` or ``PSEUDONYM_RE`` is never
+    touched. ``except`` entries (exact, case-sensitive literals from any rule)
+    protect forward matches only. Overlaps resolve to the longer match, then
+    the earlier one.
+    """
+
+    def __init__(self, rules: list[TermRule]) -> None:
+        self.rules = list(rules)
+        self._forward = [
+            _word_pattern(r.term.split(), r"[ \t]+", r.case_sensitive) for r in self.rules
+        ]
+        self._reverse = [
+            _word_pattern(r.replacement.split(), r"[ \t]+", True) for r in self.rules
+        ]
+        self._split = [
+            (i, _word_pattern(words, r"\s+", r.case_sensitive))
+            for i, r in enumerate(self.rules)
+            if len(words := r.term.split()) > 1
+        ]
+        self._excepts = sorted({e for r in self.rules for e in r.except_})
+
+    # -- core -------------------------------------------------------------
+
+    @staticmethod
+    def _candidates(text: str, patterns: list[tuple[int, re.Pattern[str]]]) -> list[TermMatch]:
+        out: list[TermMatch] = []
+        for idx, pat in patterns:
+            pos = 0
+            while (m := pat.search(text, pos)) is not None:
+                s, e = m.span()
+                if _left_boundary(text, s) and _right_boundary(text, e):
+                    out.append(TermMatch(s, e, idx))
+                pos = s + 1  # a rejected candidate may hide an overlapping valid one
+        return out
+
+    def _resolve(self, text: str, cands: list[TermMatch], use_excepts: bool) -> list[TermMatch]:
+        if not cands:
+            return []
+        spans = _protected_spans(text)
+        if use_excepts and self._excepts:
+            spans += _literal_spans(text, self._excepts)
+        blocked = _Spans(spans)
+        cands = [c for c in cands if not blocked.overlaps(c.start, c.end)]
+        cands.sort(key=lambda c: (c.start - c.end, c.start, c.rule))
+        starts: list[int] = []
+        ends: list[int] = []
+        chosen: list[TermMatch] = []
+        for c in cands:
+            i = bisect.bisect_left(starts, c.start)
+            if (i > 0 and ends[i - 1] > c.start) or (i < len(starts) and starts[i] < c.end):
+                continue
+            starts.insert(i, c.start)
+            ends.insert(i, c.end)
+            chosen.append(c)
+        chosen.sort(key=lambda c: c.start)
+        return chosen
+
+    @staticmethod
+    def _replace(text: str, matches: list[TermMatch], values: list[str]) -> str:
+        if not matches:
+            return text
+        parts: list[str] = []
+        pos = 0
+        for m in matches:
+            parts.append(text[pos:m.start])
+            parts.append(values[m.rule])
+            pos = m.end
+        parts.append(text[pos:])
+        return "".join(parts)
+
+    # -- forward ----------------------------------------------------------
+
+    def find(self, text: str) -> list[TermMatch]:
+        return self._resolve(text, self._candidates(text, list(enumerate(self._forward))), True)
+
+    def apply_text(self, text: str) -> str:
+        return self._replace(text, self.find(text), [r.replacement for r in self.rules])
+
+    def apply_key(self, key: str) -> str:
+        return _WHITESPACE_RUN_RE.sub("_", self.apply_text(key))
+
+    def apply_path(self, rel: str) -> str:
+        return "/".join(self.apply_text(part) for part in rel.split("/"))
+
+    # -- reverse ----------------------------------------------------------
+
+    def find_reverse(self, text: str) -> list[TermMatch]:
+        return self._resolve(text, self._candidates(text, list(enumerate(self._reverse))), False)
+
+    def reverse_text(self, text: str) -> str:
+        return self._replace(text, self.find_reverse(text), [r.term for r in self.rules])
+
+    def reverse_path(self, rel: str) -> str:
+        return "/".join(self.reverse_text(part) for part in rel.split("/"))
+
+    # -- checks -----------------------------------------------------------
+
+    def leftovers(self, text: str) -> list[tuple[int, int]]:
+        """``(line_no, rule_no)`` (both 1-based) for every forward match."""
+        matches = self.find(text)
+        if not matches:
+            return []
+        newlines = _newlines(text)
+        return [(_line_no(newlines, m.start), m.rule + 1) for m in matches]
+
+    def split_line_warnings(self, text: str) -> list[tuple[int, int]]:
+        """``(line_no, rule_no)`` for multi-word terms split across lines."""
+        if not self._split:
+            return []
+        cands = [
+            c for c in self._candidates(text, self._split)
+            if "\n" in text[c.start:c.end] or "\r" in text[c.start:c.end]
+        ]
+        matches = self._resolve(text, cands, True)
+        if not matches:
+            return []
+        newlines = _newlines(text)
+        return [(_line_no(newlines, m.start), m.rule + 1) for m in matches]
