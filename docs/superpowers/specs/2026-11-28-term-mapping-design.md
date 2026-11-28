@@ -36,7 +36,7 @@ back on integration. It hides names from the AI only. The team and the private G
 | Rule fields | `term`, `replacement`, `case_sensitive` (default false), `except` (list of literal strings to keep) |
 | Matching | "Cara 3": a match needs a boundary at both ends. Boundaries are: start or end of text, a non-alphanumeric character, a lower→Upper camel transition, an acronym end (`CRMService`), or a letter↔digit transition. Multi-word terms match `[ \t]+` between words, within one line only. |
 | Order | credentials → infrastructure → terms. Terms never touch `${AI_SAFE_...}` or infra pseudonyms. |
-| Placeholder names | Term mapping is applied to the key **while** the name is built (`CRM_API_KEY` → `AI_SAFE_SECRET_PRODUCTX_API_KEY`). |
+| Placeholder names | Term mapping is applied to the key **while** the name is built (`CRM_API_KEY` → `AI_SAFE_SECRET_PRODUCT_X_API_KEY`). |
 | Paths | Each path component is mapped. Directory and file renames are recorded in session state. |
 | Integration alignment | The snapshot is aligned against the *forward-mapped original*, not against a reverse-mapped snapshot. Unchanged lines come from the original. AI-written lines are reverse-mapped to the configured term. |
 | Fail closed | `start` fails on: a missing or invalid rules file while enabled, overlapping or duplicate rules, a replacement already present in the project, or a path collision. A file that still contains a term after mapping is excluded. |

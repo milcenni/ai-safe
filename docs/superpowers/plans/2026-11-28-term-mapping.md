@@ -305,7 +305,7 @@ def test_credential_and_term_same_line(make_repo, fake):
     p = prepare(repo, terms_cfg())
     text = (p.ws / "config.php").read_text()
     assert pw not in text and "ZORBLAX" not in text.upper()
-    assert "${AI_SAFE_SECRET_PRODUCTX_DB_PASSWORD}" in text
+    assert "${AI_SAFE_SECRET_PRODUCT_X_DB_PASSWORD}" in text
 
 def test_replacement_already_present_fails(make_repo):
     repo = make_repo({"a.txt": "ProductX already here\n", "ai-safe.terms.yaml": TERMS})
