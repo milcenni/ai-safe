@@ -974,3 +974,16 @@ def test_reverse_text_casing_override_and_term_casings():
     assert m.term_casings("$zorblax ZorblaxClient zorblax") == {0: {"zorblax", "Zorblax"}}
     terms = [TermRule(term="Zorblax", replacement="ProductX", **{"except": ["Zorblax-Legacy"]})]
     assert TermMapper(terms).term_casings("zorblax Zorblax-Legacy") == {0: {"zorblax"}}
+
+
+def test_existing_unmapped_case_variants_do_not_collide(make_repo):
+    # Two files that already exist side by side are not a collision.
+    repo = make_repo({"README": "a\n", "readme": "b\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "README").write_text("a2\n")
+    (p.ws / "readme").write_text("b2\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed and "path-collision" not in _codes(rr)
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "README").read_text() == "a2\n" and (repo / "readme").read_text() == "b2\n"

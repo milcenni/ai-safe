@@ -413,11 +413,18 @@ def _allowed_target(orig: str, excludes) -> bool:
 def _target_collisions(report: ReviewReport) -> None:
     """Two workspace paths that map back to one original path (the AI wrote a term into a
     path), compared case-insensitively (macOS and Windows file systems would merge them):
-    neither is integrated (fail closed)."""
+    neither is integrated (fail closed). Like preflight, a case-insensitive group only
+    clashes when an original path repeats exactly or a member is mapped or new; existing,
+    unmapped case variants are already separate files."""
     by_target: dict[str, list[PlannedChange]] = {}
     for p in report.candidates:
         by_target.setdefault(p.path.casefold(), []).append(p)
-    clashing = {id(p) for group in by_target.values() if len(group) > 1 for p in group}
+
+    def clashes(group: list[PlannedChange]) -> bool:
+        return len(group) > 1 and (len({p.path for p in group}) < len(group)
+                                   or any(p.ws_path is not None or p.is_new for p in group))
+
+    clashing = {id(p) for group in by_target.values() if clashes(group) for p in group}
     for p in report.candidates:
         if id(p) in clashing:
             report.add(Severity.ERROR, "path-collision", p.key,
