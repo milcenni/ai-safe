@@ -257,6 +257,14 @@ def _literal_spans(text: str, literals: tuple[str, ...]) -> list[tuple[int, int]
     return spans
 
 
+_PLACEHOLDER_HEAD_RE = re.compile(r"^\$\{AI_SAFE_[A-Z]+_|\}$")
+
+
+def _fold(text: str) -> str:
+    """Case-folded, alphanumerics only (the placeholder-name comparison form)."""
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
 def _newlines(text: str) -> list[int]:
     return [m.start() for m in _NEWLINE_RE.finditer(text)]
 
@@ -294,6 +302,7 @@ class TermMapper:
             if len(words := r.term.split()) > 1
         ]
         self._excepts = [tuple(dict.fromkeys(r.except_)) for r in self.rules]
+        self._needles = [_fold(r.term) for r in self.rules]
 
     # -- core -------------------------------------------------------------
 
@@ -372,6 +381,28 @@ class TermMapper:
         return "/".join(self.reverse_text(part) for part in rel.split("/"))
 
     # -- checks -----------------------------------------------------------
+
+    def protected_leftovers(self, text: str, skip: frozenset[str] | set[str] = frozenset()) -> list[tuple[int, int]]:
+        """``(line_no, rule_no)`` for placeholder- or pseudonym-shaped text that
+        contains a term. Such spans are never mapped, so a literal like
+        ``${AI_SAFE_SECRET_<TERM>_KEY}`` would carry the term into the workspace.
+        Compared case-folded, ignoring non-alphanumerics, as a plain substring
+        (the placeholder-name safety net rule). The fixed ``${AI_SAFE_<KIND>_``
+        prefix is not compared; spans in ``skip`` (tokens ai-safe generated
+        itself, already checked) are ignored."""
+        out: list[tuple[int, int]] = []
+        newlines: list[int] | None = None
+        for s, e in sorted(_protected_spans(text)):
+            span = text[s:e]
+            if span in skip:
+                continue
+            folded = _fold(_PLACEHOLDER_HEAD_RE.sub("", span))
+            for i, needle in enumerate(self._needles):
+                if needle and needle in folded:
+                    if newlines is None:
+                        newlines = _newlines(text)
+                    out.append((_line_no(newlines, s), i + 1))
+        return out
 
     def leftovers(self, text: str) -> list[tuple[int, int]]:
         """``(line_no, rule_no)`` (both 1-based) for every forward match."""
@@ -505,6 +536,13 @@ def _parents(rel: str) -> list[str]:
     return ["/".join(parts[: i + 1]) for i in range(len(parts))]
 
 
+def _link_target(path: Path) -> str | None:
+    try:
+        return os.readlink(path) if path.is_symlink() else None
+    except OSError:
+        return None
+
+
 def _read_text(path: Path, max_bytes: int | None) -> str | None:
     """Text of a regular file, or ``None`` (symlink, special, too large, binary)."""
     try:
@@ -546,6 +584,10 @@ def preflight(root: Path, files: list[str], mapper: TermMapper, *,
         ws = ws_of[rel]
         for rule in sorted({m.rule + 1 for m in mapper.find_reverse(rel)}):
             errors.append(f"{ws}: replacement of rule #{rule} already exists in the project (path)")
+        target = _link_target(Path(root) / rel)
+        if target is not None:
+            for rule in sorted({m.rule + 1 for m in mapper.find_reverse(target)}):
+                errors.append(f"{ws}: replacement of rule #{rule} already exists in the project (symlink target)")
         text = _read_text(Path(root) / rel, max_bytes)
         if text is None:
             continue

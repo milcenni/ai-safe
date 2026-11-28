@@ -395,7 +395,7 @@ class Sanitizer:
     def _final_sweep(self, ws: Path, entries: list[ManifestEntry], registry: PlaceholderRegistry) -> list[str]:
         """Remove any written file that still contains a known secret value
         (or, with term mapping, a mapped term)."""
-        warnings = self._sweep_terms(ws, entries)
+        warnings = self._sweep_terms(ws, entries, registry)
         known = [e for e in registry.entries() if len(e.secret) >= CHECK_MIN_LEN and e.propagate in (EXPAND, TOKEN)]
         if not known:
             return warnings
@@ -423,10 +423,11 @@ class Sanitizer:
                 warnings.append(f"{e.ws_path or e.path}: removed from workspace (known secret value present)")
         return warnings
 
-    def _sweep_terms(self, ws: Path, entries: list[ManifestEntry]) -> list[str]:
+    def _sweep_terms(self, ws: Path, entries: list[ManifestEntry], registry: PlaceholderRegistry) -> list[str]:
         if self._term_map is None:
             return []
         mapper = self._term_map.mapper
+        own_tokens = {e.token for e in registry.entries()}  # names already passed the term safety net
         warnings = []
         for e in entries:
             if e.action not in ("sanitized", "copied"):
@@ -437,7 +438,8 @@ class Sanitizer:
             data = p.read_bytes()
             if is_binary(data):
                 continue  # allowlisted binaries holding a term were excluded in _process
-            hits = mapper.leftovers(data.decode("utf-8"))
+            content = data.decode("utf-8")
+            hits = mapper.leftovers(content) + mapper.protected_leftovers(content, own_tokens)
             if hits:
                 secure_remove_file(p, shred=True)
                 e.action, e.reason, e.sha256 = "excluded", "mapped term still present - fail closed", None

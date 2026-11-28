@@ -266,7 +266,7 @@ class PlaceholderRegistry:
         bare = re.sub(r"^AI_SAFE_[A-Z]+?_", "", e.name) if e.restorable else e.name.removeprefix(PLACEHOLDER_PREFIX)
         if not (has_term(bare) or has_term(e.key)):
             return 0
-        self._rename(e, [])
+        self._rename(e, needles)  # the fallback name must not show a term either
         return 1
 
     def fix_unsafe_names(self) -> int:

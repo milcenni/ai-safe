@@ -335,3 +335,95 @@ def test_cli_start_prints_experimental_notice(make_repo):
     assert res.exit_code == 0, res.output
     assert 'term mapping is EXPERIMENTAL - see README "Term mapping"' in res.output
     assert "zorblax" not in res.output.lower()
+
+
+# -- review fixes ------------------------------------------------------------------
+
+
+def test_symlink_target_holding_replacement_fails(make_repo):
+    import os
+
+    repo = make_repo({"Zorblax/a.txt": "x\n", "ai-safe.terms.yaml": TERMS})
+    os.symlink("ProductX/a.txt", repo / "link")
+    with pytest.raises(SecurityError, match=r"link: replacement of rule #1 already exists in the project \(symlink target\)"):
+        prepare(repo, terms_cfg())
+
+
+def test_internal_symlink_target_mapped(make_repo):
+    import os
+
+    repo = make_repo({"Zorblax/a.txt": "x\n", "ai-safe.terms.yaml": TERMS})
+    os.symlink("Zorblax/a.txt", repo / "link")
+    cfg = terms_cfg()
+    cfg.security.reject_symlinks = False
+    p = prepare(repo, cfg)
+    assert os.readlink(p.ws / "link") == "ProductX/a.txt"
+    assert (p.ws / "link").read_text() == "x\n"
+
+
+def test_placeholder_shaped_literal_with_term_excluded(make_repo):
+    repo = make_repo({"a.txt": "key = ${AI_SAFE_SECRET_ZORBLAX_KEY}\n", "b.txt": "plain\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "a.txt")
+    assert entry.action == "excluded" and entry.reason == "mapped term still present - fail closed"
+    assert not (p.ws / "a.txt").exists() and (p.ws / "b.txt").exists()
+
+
+def test_protected_leftovers_skips_known_tokens_and_fixed_prefix():
+    m = TermMapper([TermRule(term="Secret Labs", replacement="Acme")])
+    text = "${AI_SAFE_SECRET_PASSWORD_ABC123}\n${AI_SAFE_SECRET_MY_SECRETLABS_KEY}\n"
+    assert m.protected_leftovers(text) == [(2, 1)]
+    assert m.protected_leftovers(text, skip={"${AI_SAFE_SECRET_MY_SECRETLABS_KEY}"}) == []
+
+
+def test_term_fallback_name_never_contains_term():
+    # The term hides inside the key and inside the category word PASSWORD:
+    # the <CATEGORY>_<fp> fallback is unsafe too, so the fingerprint-only name is used.
+    m = TermMapper([TermRule(term="Pass", replacement="Gate")])
+    reg = PlaceholderRegistry(b"s" * 16, key_transform=m.apply_key)
+    e = reg.register("Pw-abcdefghijklmn", Category.PASSWORD, "DB_PASSWORD")
+    assert reg.rename_term_names(["Pass"]) == 1
+    assert "pass" not in e.name.lower() and e.key is None
+
+
+def test_term_in_fingerprint_fails_closed():
+    from ai_safe.redaction import RedactionError
+
+    reg = PlaceholderRegistry(b"s" * 16)
+    e = reg.register("Pw-abcdefghijklmn", Category.PASSWORD, "MYCAFE_PASSWORD")
+    e.fingerprint = "1cafe2" + "3" * 58  # every fallback name would show the term
+    with pytest.raises(RedactionError):
+        reg.rename_term_names(["Cafe"])
+
+
+def test_preflight_file_vs_directory_collision(tmp_path):
+    write(tmp_path, {"Zorblax": "a\n", "productx/b.txt": "b\n"})
+    _, errors = preflight(tmp_path, ["Zorblax", "productx/b.txt"], TermMapper(rules()))
+    assert errors == ["path collision for rule #1: ProductX"]
+
+
+def test_load_term_map_rejects_symlink(tmp_path):
+    import os
+
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    save_term_map(real, TermMap(rules()))
+    state = tmp_path / "state_dir"
+    state.mkdir()
+    os.symlink(real / TERM_MAP_FILE, state / TERM_MAP_FILE)
+    with pytest.raises(SecurityError, match="regular file"):
+        load_term_map(state)
+
+
+@pytest.mark.parametrize("content", [
+    "{not json",
+    json.dumps({"version": 1, "rules": [{"term": "Zorblax", "replacement": "Zorblax2"}], "paths": {}, "dirs": {}}),
+    json.dumps({"version": 1, "rules": [{"term": "Zorblax", "replacement": "ProductX"}], "paths": {"a": 1}, "dirs": {}}),
+    json.dumps({"version": 2, "rules": [{"term": "Zorblax", "replacement": "ProductX"}], "paths": {}, "dirs": {}}),
+    json.dumps({"version": 1, "paths": {}, "dirs": {}}),
+])
+def test_load_term_map_rejects_tampered_file(tmp_path, content):
+    (tmp_path / TERM_MAP_FILE).write_text(content)
+    with pytest.raises(SecurityError) as exc:
+        load_term_map(tmp_path)
+    assert "zorblax" not in str(exc.value).lower()
