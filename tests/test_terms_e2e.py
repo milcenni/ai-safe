@@ -596,14 +596,14 @@ def test_unchanged_lines_keep_original_casing(make_repo):
 
 
 def test_ai_written_line_uses_config_form(make_repo):
-    repo = make_repo({"a.php": "<?php\n$zorblax = 1;\n", "ai-safe.terms.yaml": TERMS})
+    # The original holds no casing of the term: the configured spelling is used.
+    repo = make_repo({"a.php": "<?php\n$x = 1;\n", "ai-safe.terms.yaml": TERMS})
     p = prepare(repo, terms_cfg())
     f = p.ws / "a.php"
-    assert f.read_text() == "<?php\n$ProductX = 1;\n"
     f.write_text(f.read_text() + "// see ProductX docs\n")
     res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
     assert not res.aborted, res.reason
-    assert (repo / "a.php").read_text() == "<?php\n$zorblax = 1;\n// see Zorblax docs\n"
+    assert (repo / "a.php").read_text() == "<?php\n$x = 1;\n// see Zorblax docs\n"
 
 
 def test_new_file_in_renamed_dir_uses_existing_original_dir(make_repo):
@@ -828,7 +828,7 @@ def test_ai_line_with_host_placeholder_and_term_restored(make_repo):
     assert not res.aborted, res.reason
     assert (repo / "app/Db.php").read_text() == (
         "<?php\n$zorblaxHost = 'db-prod-mysql-01.internal.corpqzx.net';\n$port = 2;\n"
-        "// Zorblax talks to db-prod-mysql-01.internal.corpqzx.net\n")
+        "// zorblax talks to db-prod-mysql-01.internal.corpqzx.net\n")  # the file's only casing
 
 
 def test_term_restorer_reverses_before_infra_restore():
@@ -865,3 +865,112 @@ def test_review_fails_closed_on_tampered_term_map(make_repo):
     (p.ws / "a.txt").write_text("y\n")
     with pytest.raises(SecurityError):
         review_session(p.session, p.cfg, p.scanner)
+
+
+
+# -- review fixes (Task 6) -------------------------------------------------------
+
+
+@pytest.mark.parametrize("sep", ["\r", "\x0c"])
+def test_term_introduced_line_numbers_follow_splitlines(make_repo, sep):
+    p = prepare(make_repo({"a.txt": f"one{sep}two{sep}", "ai-safe.terms.yaml": TERMS}), terms_cfg())
+    f = p.ws / "a.txt"
+    f.write_bytes(f"one{sep}two{sep}Zorblax here{sep}".encode())
+    rr = review_session(p.session, p.cfg, p.scanner)
+    hits = [(i.path, i.line) for i in rr.issues if i.code == "term-introduced"]
+    assert hits == [("a.txt", 3)]
+
+
+def test_case_variant_paths_collide(make_repo):
+    repo = make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "ProductX.txt").write_text("one\n")
+    (p.ws / "zorblax.txt").write_text("two\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert not rr.passed and rr.plan == []
+    assert {i.path for i in rr.issues if i.code == "path-collision"} == {"ProductX.txt", "zorblax.txt"}
+
+
+def test_ignore_file_checks_use_original_name(make_repo):
+    terms = "terms:\n  - term: .gitignore\n    replacement: Ignorelist\n"
+    repo = make_repo({".gitignore": "*.log\nbuild/\n", "a.txt": "x\n", "ai-safe.terms.yaml": terms})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "Ignorelist"
+    assert f.read_text() == "*.log\nbuild/\n"
+    f.write_text("*.log\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert {i.code for i in rr.issues if i.path == "Ignorelist"} >= {"ignore-weakened", "sensitive-config"}
+    assert not rr.passed
+
+
+def test_ignore_file_deletion_uses_original_name(make_repo):
+    terms = "terms:\n  - term: .gitignore\n    replacement: Ignorelist\n"
+    cfg = terms_cfg()
+    cfg.integration.allow_deletions = True
+    p = prepare(make_repo({".gitignore": "*.log\n", "a.txt": "x\n", "ai-safe.terms.yaml": terms}), cfg)
+    (p.ws / "Ignorelist").unlink()
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert any(i.code == "ignore-weakened" and i.path == "Ignorelist" for i in rr.issues) and not rr.passed
+
+
+def test_sensitive_config_uses_original_name(make_repo):
+    terms = "terms:\n  - term: Dockerfile\n    replacement: Buildspec\n"
+    p = prepare(make_repo({"Dockerfile": "FROM scratch\n", "ai-safe.terms.yaml": terms}), terms_cfg())
+    (p.ws / "Buildspec").write_text("FROM scratch\nRUN true\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert any(i.code == "sensitive-config" and i.path == "Buildspec" for i in rr.issues)
+
+
+def test_reverse_uses_the_files_only_casing(make_repo):
+    repo = make_repo({"a.php": "<?php\n$zorblax = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "a.php"
+    assert f.read_text() == "<?php\n$ProductX = 1;\n"
+    f.write_text("<?php\n$ProductX = 1;\n$ProductX = 2; // ProductX\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed and "term-case-ambiguous" not in _codes(rr)
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "a.php").read_text() == "<?php\n$zorblax = 1;\n$zorblax = 2; // zorblax\n"
+
+
+def test_reverse_with_mixed_casing_uses_config_and_warns(make_repo):
+    repo = make_repo({"a.php": "<?php\n$zorblax = new Zorblax();\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "a.php"
+    f.write_text(f.read_text() + "// ProductX one\n// ProductX two\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    warns = [i for i in rr.issues if i.code == "term-case-ambiguous"]
+    assert [(i.severity, i.path, i.message) for i in warns] == [
+        (Severity.WARNING, "a.php", "rule #1 restored with the configured spelling - check casing")]
+    assert "zorblax" not in json.dumps(rr.public()).lower()
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "a.php").read_text() == "<?php\n$zorblax = new Zorblax();\n// Zorblax one\n// Zorblax two\n"
+
+
+def test_mixed_casing_without_reversed_line_does_not_warn(make_repo):
+    p = prepare(make_repo({"a.php": "<?php\n$zorblax = new Zorblax();\n$x = 1;\n", "ai-safe.terms.yaml": TERMS}),
+                terms_cfg())
+    f = p.ws / "a.php"
+    f.write_text(f.read_text().replace("$x = 1;", "$x = 2;"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed and "term-case-ambiguous" not in _codes(rr)
+
+
+def test_new_file_keeps_configured_spelling_despite_casing_elsewhere(make_repo):
+    repo = make_repo({"a.php": "<?php\n$zorblax = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "b.php").write_text("<?php // ProductX\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "b.php").read_text() == "<?php // Zorblax\n"
+
+
+def test_reverse_text_casing_override_and_term_casings():
+    m = TermMapper(rules())
+    assert m.reverse_text("ProductX a") == "Zorblax a"
+    assert m.reverse_text("ProductX a", casings={0: "zorblax"}) == "zorblax a"
+    assert m.term_casings("$zorblax ZorblaxClient zorblax") == {0: {"zorblax", "Zorblax"}}
+    terms = [TermRule(term="Zorblax", replacement="ProductX", **{"except": ["Zorblax-Legacy"]})]
+    assert TermMapper(terms).term_casings("zorblax Zorblax-Legacy") == {0: {"zorblax"}}

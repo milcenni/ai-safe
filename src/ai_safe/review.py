@@ -287,6 +287,9 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
         if HIDDEN_CHARS_RE.search(path):
             report.add(Severity.ERROR, "unsafe-path", repr(path)[1:-1], "path contains hidden/bidi characters")
             continue
+        orig = to_original(path)
+        # Name-based checks look at both forms: term mapping may rename e.g. ``.gitignore``.
+        names = {PurePosixPath(path).name, PurePosixPath(orig).name}
         if is_git_metadata_path(path):
             report.skipped.append(f"{path} (Git metadata created in workspace - never integrated)")
             if not any(i.code == "nested-git" for i in report.issues):
@@ -298,7 +301,7 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
         if is_security_tool_file(path):
             report.add(Severity.ERROR, "security-config", path, "change to security tooling configuration is not allowed")
             continue
-        if policy is ClaudePath.TEAM:
+        if policy is ClaudePath.TEAM or claude_path_policy(orig) is ClaudePath.TEAM:
             report.add(Severity.WARNING, "agent-instructions", path,
                        "AI changed Claude Code skills/commands/agents - these steer future AI sessions in the "
                        "original repository; read the full diff")
@@ -322,13 +325,12 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
             report.add(Severity.ERROR, "ignored-path", path,
                        "new file in a path the original repository ignores - it would be invisible to git status/diff")
             continue
-        orig = to_original(path)
         if orig != path and not _allowed_target(orig, excludes):
             report.add(Severity.ERROR, "unsafe-target", path,
                        "path maps back to an original path that is never written (unsafe, sensitive, Git metadata "
                        "or ai-safe/security tooling) - apply manually")
             continue
-        if is_sensitive_config(path) or PurePosixPath(path).name in _IGNORE_FILES:
+        if is_sensitive_config(path) or is_sensitive_config(orig) or names & _IGNORE_FILES:
             report.add(Severity.WARNING, "sensitive-config", path, "sensitive configuration/build/CI file changed - review carefully before integrating")
         if tm is not None and ch.kind == "added":
             for rule in sorted({r for part in path.split("/") for _line, r in tm.mapper.leftovers(part)}):
@@ -347,7 +349,7 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
             continue
         new_text: str | None = None
         if is_binary(new_bytes):
-            if Path(path).suffix.lower() in cfg.sanitization.allowed_binary_extensions:
+            if all(Path(x).suffix.lower() in cfg.sanitization.allowed_binary_extensions for x in (path, orig)):
                 report.add(Severity.WARNING, "binary", path, "binary file changed - review manually")
             else:
                 report.add(Severity.ERROR, "unexpected-binary", path, "unexpected binary file created/modified by AI")
@@ -374,12 +376,12 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
             blocked |= _hidden_char_checks(report, path, old_text, new_text)
             if tm is not None:
                 _term_checks(report, path, old_text, new_text, tm.mapper)
-            if PurePosixPath(path).name == ".gitignore":
+            if ".gitignore" in names:
                 blocked |= _ignore_rule_checks(report, path, old_text, new_text)
         if blocked:
             continue
         if ch.kind == "added":
-            if path.startswith("."):
+            if path.startswith(".") or orig.startswith("."):
                 report.add(Severity.INFO, "hidden-file", path, "new hidden file")
             _plan_added(report, path, new_bytes, ch, repo, restore=restore, orig=orig, tm=tm)
         elif ch.kind in ("modified", "mode_changed"):
@@ -410,10 +412,11 @@ def _allowed_target(orig: str, excludes) -> bool:
 
 def _target_collisions(report: ReviewReport) -> None:
     """Two workspace paths that map back to one original path (the AI wrote a term into a
-    path): neither is integrated (fail closed)."""
+    path), compared case-insensitively (macOS and Windows file systems would merge them):
+    neither is integrated (fail closed)."""
     by_target: dict[str, list[PlannedChange]] = {}
     for p in report.candidates:
-        by_target.setdefault(p.path, []).append(p)
+        by_target.setdefault(p.path.casefold(), []).append(p)
     clashing = {id(p) for group in by_target.values() if len(group) > 1 for p in group}
     for p in report.candidates:
         if id(p) in clashing:
@@ -425,13 +428,14 @@ def _target_collisions(report: ReviewReport) -> None:
 def _term_checks(report: ReviewReport, path: str, old_text: str, new_text: str, mapper: TermMapper) -> None:
     """Terms the AI wrote itself (it may know them from the developer). Integration keeps
     them; the developer should know. Messages name the rule, never the term."""
-    hits = mapper.leftovers(new_text)
-    if not hits:
+    if not mapper.find(new_text):
         return
     added = _added_lines(old_text, new_text)
-    for line, rule in sorted(set(hits)):
-        if line in added:
-            report.add(Severity.WARNING, "term-introduced", path, f"AI wrote the original text of rule #{rule}", line)
+    # Numbered per ``str.splitlines`` line, exactly like ``_added_lines`` (``\r``, ``\x0c``, ... break lines too).
+    for no, line in enumerate(new_text.splitlines(), start=1):
+        if no in added:
+            for rule in sorted({r for _l, r in mapper.leftovers(line)}):
+                report.add(Severity.WARNING, "term-introduced", path, f"AI wrote the original text of rule #{rule}", no)
 
 
 def _safe(path: str) -> bool:
@@ -586,7 +590,7 @@ def _review_deletion(report: ReviewReport, ch: FileChange, manifest_files: dict,
     if not cfg.integration.allow_deletions:
         report.add(Severity.ERROR, "deletion", ch.path, "file deletion not allowed (integration.allow_deletions=false)")
         return
-    if PurePosixPath(ch.path).name == ".gitignore":
+    if ".gitignore" in (PurePosixPath(ch.path).name, PurePosixPath(orig).name):
         report.add(Severity.ERROR, "ignore-weakened", ch.path, "AI deleted an ignore file - apply manually if intended")
         return
     target = repo / orig
@@ -607,17 +611,29 @@ def _ws_path(orig: str, ws_path: str) -> str | None:
     return ws_path if ws_path != orig else None
 
 
-def _term_restorer(new_text: str, mapper: TermMapper, restore) -> Callable[[str], str]:
+def _term_restorer(new_text: str, mapper: TermMapper, restore, *, casings: dict[int, str] | None = None,
+                   used: set[int] | None = None) -> Callable[[str], str]:
     """``convert_new`` for AI-written lines. Terms are reversed BEFORE infrastructure
     restore (placeholder and pseudonym spans are protected from the mapper; restored host
     names would not be). The hunks arrive infra-restored, so each restored line is looked
-    up in the AI's own (workspace) form."""
+    up in the AI's own (workspace) form. ``casings`` overrides the configured spelling per
+    rule; the rules actually reversed are added to ``used``."""
+    def reverse(line: str) -> str:
+        if used is not None:
+            used.update(m.rule for m in mapper.find_reverse(line))
+        return mapper.reverse_text(line, casings)
+
     if not restore:
-        return mapper.reverse_text
-    by_restored: dict[str, str] = {}
+        return reverse
+    raw_of: dict[str, str] = {}
     for line in new_text.splitlines(keepends=True):
-        by_restored.setdefault(restore_infra(line, restore), restore_infra(mapper.reverse_text(line), restore))
-    return lambda line: by_restored[line] if line in by_restored else mapper.reverse_text(line)
+        raw_of.setdefault(restore_infra(line, restore), line)
+
+    def convert(line: str) -> str:
+        raw = raw_of.get(line)
+        return restore_infra(reverse(raw), restore) if raw is not None else reverse(line)
+
+    return convert
 
 
 def _restore_bytes(data: bytes, restore, mapper: TermMapper | None = None) -> bytes:
@@ -664,11 +680,18 @@ def _plan_modified(report: ReviewReport, path: str, data: bytes, new_text: str |
     snap_text = ch.old.data.decode("utf-8") if ch.old and ch.old.data is not None else ""
     orig_text = orig_bytes.decode("utf-8")
     term_kwargs = {}
+    used: set[int] = set()
+    ambiguous: set[int] = set()
     if tm is not None:
+        # AI-written lines take the term's spelling from this file when it uses exactly one;
+        # with several, the configured term is used and the developer is warned.
+        casings = tm.mapper.term_casings(orig_text)
+        single = {i: next(iter(v)) for i, v in casings.items() if len(v) == 1}
+        ambiguous = {i for i, v in casings.items() if len(v) > 1}
         # Approach 2: align against the forward-mapped original (deterministic, same line count),
         # so unchanged lines keep the original's exact text and casing.
         term_kwargs = {"align_text": tm.mapper.apply_text(orig_text),
-                       "convert_new": _term_restorer(new_text, tm.mapper, restore)}
+                       "convert_new": _term_restorer(new_text, tm.mapper, restore, casings=single, used=used)}
     # Infrastructure placeholders are restored first, so host-only lines align with the original.
     mapped = map_to_original(restore_infra(snap_text, restore), restore_infra(new_text, restore),
                              orig_text, path, **term_kwargs)
@@ -678,6 +701,9 @@ def _plan_modified(report: ReviewReport, path: str, data: bytes, new_text: str |
         report.add(Severity.WARNING, "credential-removed", path, msg, line)
     if mapped.text is None:
         return
+    for i in sorted(used & ambiguous):
+        report.add(Severity.WARNING, "term-case-ambiguous", path,
+                   f"rule #{i + 1} restored with the configured spelling - check casing")
     report.candidates.append(PlannedChange(orig, "write", mapped.text.encode("utf-8"), mode, False,
                                            orig_text, mapped.credential_lines_original, digest,
                                            source=data, source_mode=ch.new.mode if ch.new else mode,

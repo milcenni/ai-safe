@@ -17,6 +17,7 @@ import json
 import os
 import re
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -374,8 +375,21 @@ class TermMapper:
     def find_reverse(self, text: str) -> list[TermMatch]:
         return self._resolve(text, self._candidates(text, list(enumerate(self._reverse))), False)
 
-    def reverse_text(self, text: str) -> str:
-        return self._replace(text, self.find_reverse(text), [r.term for r in self.rules])
+    def reverse_text(self, text: str, casings: Mapping[int, str] | None = None) -> str:
+        """Replacements back to terms. ``casings`` (0-based rule index -> spelling)
+        overrides the configured term per rule, e.g. with a file's only casing."""
+        values = [r.term for r in self.rules]
+        for i, spelling in (casings or {}).items():
+            values[i] = spelling
+        return self._replace(text, self.find_reverse(text), values)
+
+    def term_casings(self, text: str) -> dict[int, set[str]]:
+        """Distinct spellings of each rule's term in ``text`` (forward matches,
+        honouring ``except``), by 0-based rule index."""
+        out: dict[int, set[str]] = {}
+        for m in self.find(text):
+            out.setdefault(m.rule, set()).add(text[m.start:m.end])
+        return out
 
     def reverse_path(self, rel: str) -> str:
         return "/".join(self.reverse_text(part) for part in rel.split("/"))
