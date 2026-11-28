@@ -1,0 +1,337 @@
+"""Term mapping (experimental): sanitizer end to end.
+
+All terms are synthetic product names (Zorblax). Credentials are generated
+at runtime by ``conftest.Fake``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from typer.testing import CliRunner
+
+from conftest import builtin_config, git, prepare, tree_snapshot, write
+
+from ai_safe.cli import app
+from ai_safe.models import Category
+from ai_safe.redaction import PlaceholderRegistry
+from ai_safe.security import SecurityError
+from ai_safe.terms import (
+    TERM_MAP_FILE,
+    TermMap,
+    TermMapper,
+    TermRule,
+    load_term_map,
+    preflight,
+    save_term_map,
+)
+
+TERMS = "terms:\n  - term: Zorblax\n    replacement: ProductX\n"
+
+
+def terms_cfg():
+    cfg = builtin_config()
+    cfg.sanitization.terms.enabled = True
+    return cfg
+
+
+def rules() -> list[TermRule]:
+    return [TermRule(term="Zorblax", replacement="ProductX")]
+
+
+# -- brief ---------------------------------------------------------------------
+
+
+def test_disabled_ignores_terms_file_but_never_copies_it(make_repo):
+    repo = make_repo({"a.php": "<?php // Zorblax\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo)
+    assert (p.ws / "a.php").read_text() == "<?php // Zorblax\n"
+    assert not (p.ws / "ai-safe.terms.yaml").exists()
+    assert load_term_map(p.session.state_path) is None
+
+
+def test_contents_and_paths_mapped(make_repo):
+    repo = make_repo({"app/Zorblax/ZorblaxController.php": "<?php\nnamespace App\\Zorblax;\nclass ZorblaxController {}\n",
+                      "composer.json": '{"autoload":{"psr-4":{"App\\\\Zorblax\\\\":"app/Zorblax/"}}}\n',
+                      "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    assert p.verification.passed
+    f = p.ws / "app/ProductX/ProductXController.php"
+    assert "namespace App\\ProductX;" in f.read_text()
+    assert "Zorblax" not in "".join(tree_snapshot(p.ws).keys())
+    assert all(b"zorblax" not in v.lower() for v in tree_snapshot(p.ws).values())
+
+
+def test_credential_and_term_same_line(make_repo, fake):
+    pw = fake.password()
+    repo = make_repo({".env.example": "", "config.php": f"<?php $ZORBLAX_DB_PASSWORD = '{pw}';\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    text = (p.ws / "config.php").read_text()
+    assert pw not in text and "ZORBLAX" not in text.upper()
+    assert "${AI_SAFE_SECRET_PRODUCT_X_DB_PASSWORD}" in text
+
+
+def test_replacement_already_present_fails(make_repo):
+    repo = make_repo({"a.txt": "ProductX already here\n", "ai-safe.terms.yaml": TERMS})
+    with pytest.raises(SecurityError, match="rule #1"):
+        prepare(repo, terms_cfg())
+
+
+def test_path_collision_fails(make_repo):
+    repo = make_repo({"Zorblax/a.txt": "x\n", "ProductX/b.txt": "y\n", "ai-safe.terms.yaml": TERMS})
+    with pytest.raises(SecurityError, match="collision"):
+        prepare(repo, terms_cfg())
+
+
+def test_missing_terms_file_fails_closed(make_repo):
+    with pytest.raises(SecurityError):
+        prepare(make_repo({"a.txt": "x\n"}), terms_cfg())
+
+
+def test_history_summary_and_placeholders_doc_mapped(make_repo, fake):
+    repo = make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": TERMS})
+    write(repo, {"app/Zorblax/x.php": f"<?php $ZORBLAX_DB_PASSWORD = '{fake.password()}';\n"})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "fix Zorblax report")
+    cfg = terms_cfg()
+    cfg.sanitization.history_summary = True
+    p = prepare(repo, cfg)
+    hist = (p.ws / "AI_SAFE_HISTORY.md").read_text()
+    assert "fix ProductX report" in hist
+    assert "app/ProductX/x.php" in hist
+    assert "zorblax" not in hist.lower()
+    doc = (p.ws / "AI_SAFE_PLACEHOLDERS.md").read_text()
+    assert "PRODUCT_X_DB_PASSWORD" in doc
+    assert "zorblax" not in doc.lower()
+
+
+def test_term_map_saved_in_state(make_repo):
+    repo = make_repo({"app/Zorblax/X.php": "<?php\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    tm = load_term_map(p.session.state_path)
+    assert tm is not None
+    assert tm.paths == {"app/Zorblax/X.php": "app/ProductX/X.php"}
+    assert tm.dirs["app/Zorblax"] == "app/ProductX"
+    assert [r.term for r in tm.rules] == ["Zorblax"]
+    assert (p.session.state_path / TERM_MAP_FILE).stat().st_mode & 0o077 == 0
+
+
+# -- manifest, warnings, exclusions -------------------------------------------
+
+
+def test_manifest_records_workspace_path(make_repo):
+    repo = make_repo({"Zorblax.txt": "x\n", "plain.txt": "y\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    files = {f["path"]: f for f in json.loads(p.session.manifest_path.read_text())["files"]}
+    assert files["Zorblax.txt"]["ws_path"] == "ProductX.txt"
+    assert files["plain.txt"].get("ws_path") is None
+    assert (p.ws / "ProductX.txt").read_text() == "x\n"
+
+
+def test_disabled_manifest_has_no_ws_path_and_no_term_map(make_repo):
+    repo = make_repo({"Zorblax.txt": "x\n"})
+    p = prepare(repo)
+    files = json.loads(p.session.manifest_path.read_text())["files"]
+    assert all("ws_path" not in f for f in files)
+    assert not (p.session.state_path / TERM_MAP_FILE).exists()
+    assert (p.ws / "Zorblax.txt").exists()
+
+
+def test_split_line_warning_names_rule_not_term(make_repo):
+    terms = "terms:\n  - term: Quintor Labs\n    replacement: Acme\n"
+    repo = make_repo({"Quintor Labs.txt": "a Quintor\nLabs b\nQuintor Labs c\n", "ai-safe.terms.yaml": terms})
+    p = prepare(repo, terms_cfg())
+    assert (p.ws / "Acme.txt").read_text() == "a Quintor\nLabs b\nAcme c\n"
+    assert "Acme.txt:1: rule #1 spans lines - not mapped" in p.result.warnings
+    assert all("quintor" not in w.lower() for w in p.result.warnings)
+
+
+def test_binary_with_term_excluded(make_repo):
+    repo = make_repo({"ai-safe.terms.yaml": TERMS})
+    (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00Zorblax\x00")
+    (repo / "other.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00plain\x00")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "img")
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "logo.png")
+    assert entry.action == "excluded" and entry.reason == "binary file contains a mapped term"
+    assert not (p.ws / "logo.png").exists()
+    assert (p.ws / "other.png").exists()
+
+
+def test_final_sweep_removes_file_with_leftover_term(make_repo, monkeypatch):
+    repo = make_repo({"a.txt": "Zorblax\n", "b.txt": "plain\n", "ai-safe.terms.yaml": TERMS})
+    monkeypatch.setattr(TermMapper, "apply_text", lambda self, text: text)  # simulate a mapping miss
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "a.txt")
+    assert entry.action == "excluded" and entry.reason == "mapped term still present - fail closed"
+    assert not (p.ws / "a.txt").exists()
+    assert (p.ws / "b.txt").exists()
+    assert all("zorblax" not in w.lower() for w in p.result.warnings)
+
+
+def test_final_sweep_runs_without_any_credentials(make_repo, monkeypatch):
+    # The secret sweep returns early when nothing was registered; the term sweep must not.
+    repo = make_repo({"Zorblax.txt": "Zorblax\n", "ai-safe.terms.yaml": TERMS})
+    monkeypatch.setattr(TermMapper, "apply_text", lambda self, text: text)
+    p = prepare(repo, terms_cfg())
+    assert not any(p.ws.rglob("*.txt"))
+
+
+def test_mapped_path_onto_reserved_path_excluded(make_repo):
+    terms = "terms:\n  - term: Zorblax\n    replacement: AI_SAFE_PLACEHOLDERS\n"
+    repo = make_repo({"Zorblax.md": "hello\n", "ai-safe.terms.yaml": terms})
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "Zorblax.md")
+    assert entry.action == "excluded"
+    assert "hello" not in (p.ws / "AI_SAFE_PLACEHOLDERS.md").read_text()
+
+
+def test_invalid_terms_file_fails_closed_without_naming_terms(make_repo):
+    bad = "terms:\n  - term: Zorblax\n    replacement: Zorblax2\n"
+    with pytest.raises(SecurityError) as exc:
+        prepare(make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": bad}), terms_cfg())
+    assert "zorblax" not in str(exc.value).lower()
+
+
+
+def test_team_settings_mapped_before_merge(make_repo):
+    team = '{"model": "opus", "permissions": {"allow": ["Bash(make zorblax-test)"]}}'
+    repo = make_repo({".claude/settings.json": team, "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    written = (p.ws / ".claude/settings.json").read_text()
+    assert "Bash(make ProductX-test)" in written and "zorblax" not in written.lower()
+    assert next(e for e in p.result.entries if e.path == ".claude/settings.json").action == "merged"
+
+
+def test_team_settings_json_escaped_term_not_merged(make_repo):
+    # Mapping runs on the raw JSON; the escaped term only appears after decoding.
+    team = '{"model": "opus", "permissions": {"allow": ["Bash(make Zorbl\\u0061x)"]}}'
+    repo = make_repo({".claude/settings.json": team, "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    written = (p.ws / ".claude/settings.json").read_text()
+    assert "zorblax" not in written.lower() and "opus" not in written
+    entry = next(e for e in p.result.entries if e.path == ".claude/settings.json")
+    assert entry.action == "excluded" and entry.reason.startswith("mapped term")
+
+# -- preflight -------------------------------------------------------------------
+
+
+def test_preflight_file_collision_from_case_insensitive_rule(tmp_path):
+    write(tmp_path, {"Zorblax.txt": "a\n", "zorblax.txt": "b\n"})
+    _, errors = preflight(tmp_path, ["Zorblax.txt", "zorblax.txt"], TermMapper(rules()))
+    assert errors == ["path collision for rule #1: ProductX.txt"]
+
+
+def test_preflight_directory_collision(tmp_path):
+    # ``productx`` holds no replacement (reverse matching is case-sensitive),
+    # but the mapped directory would merge with it on case-insensitive file systems.
+    write(tmp_path, {"Zorblax/a.txt": "a\n", "productx/b.txt": "b\n"})
+    _, errors = preflight(tmp_path, ["Zorblax/a.txt", "productx/b.txt"], TermMapper(rules()))
+    assert errors == ["path collision for rule #1: ProductX"]
+
+
+def test_preflight_replacement_in_content_and_path(tmp_path):
+    write(tmp_path, {"Zorblax/a.txt": "one\nhas ProductX\n", "ProductX.md": "x\n"})
+    _, errors = preflight(tmp_path, ["Zorblax/a.txt", "ProductX.md"], TermMapper(rules()))
+    assert "ProductX/a.txt:2: replacement of rule #1 already exists in the project" in errors
+    assert any(e.startswith("ProductX.md: replacement of rule #1") for e in errors)
+    assert all("zorblax" not in e.lower() for e in errors)
+
+
+def test_preflight_builds_maps(tmp_path):
+    write(tmp_path, {"app/Zorblax/Sub/X.php": "x\n", "app/y.php": "y\n"})
+    tm, errors = preflight(tmp_path, ["app/Zorblax/Sub/X.php", "app/y.php"], TermMapper(rules()))
+    assert errors == []
+    assert tm.paths == {"app/Zorblax/Sub/X.php": "app/ProductX/Sub/X.php"}
+    assert tm.dirs == {"app/Zorblax": "app/ProductX", "app/Zorblax/Sub": "app/ProductX/Sub"}
+
+
+# -- TermMap -----------------------------------------------------------------------
+
+
+def test_term_map_round_trip_and_lookup(tmp_path):
+    tm = TermMap(rules(), {"app/zorblax.php": "app/ProductX.php"}, {"src/zorblax": "src/ProductX"})
+    save_term_map(tmp_path, tm)
+    loaded = load_term_map(tmp_path)
+    assert loaded is not None and loaded.paths == tm.paths and loaded.dirs == tm.dirs
+    assert loaded.rules == tm.rules
+    # an exact path hit wins (keeps the original casing)
+    assert loaded.to_original("app/ProductX.php") == "app/zorblax.php"
+    # longest directory prefix, then reverse mapping of the rest
+    assert loaded.to_original("src/ProductX/New/ProductXTest.php") == "src/zorblax/New/ZorblaxTest.php"
+    assert loaded.to_original("other/ProductX.txt") == "other/Zorblax.txt"
+    assert loaded.to_workspace("app/zorblax.php") == "app/ProductX.php"
+    assert loaded.to_workspace("src/zorblax/a.txt") == "src/ProductX/a.txt"
+    assert loaded.to_workspace("plain.txt") == "plain.txt"
+
+
+def test_load_term_map_absent_is_none(tmp_path):
+    assert load_term_map(tmp_path) is None
+
+
+# -- placeholder name safety net (ruling 4) ------------------------------------------
+
+
+def test_registry_renames_names_containing_a_term():
+    mapper = TermMapper(rules())
+    reg = PlaceholderRegistry(b"s" * 16, key_transform=mapper.apply_key)
+    e = reg.register("Pw-abcdefghijklmn", Category.PASSWORD, "MYZORBLAX_PASSWORD")
+    assert "ZORBLAX" in e.name  # the boundary matcher skips all-caps concatenations
+    assert reg.rename_term_names(["Zorblax"]) == 1
+    assert "zorblax" not in e.name.lower() and e.key is None
+    assert reg.by_name[e.name] is e
+
+
+def test_registry_drops_aliases_containing_a_term():
+    reg = PlaceholderRegistry(b"s" * 16)
+    e = reg.register("Pw-abcdefghijklmn", Category.PASSWORD, "DB_PASSWORD")
+    e.also_used_as = ["DB_PASSWORD", "MYZORBLAX_PASSWORD"]
+    reg.rename_term_names(["Zorblax"])
+    assert e.also_used_as == ["DB_PASSWORD"]
+
+
+def test_registry_term_safety_net_applies_to_late_registrations():
+    reg = PlaceholderRegistry(b"s" * 16)
+    reg.rename_term_names(["Zorblax"])
+    e = reg.register_late("Pw-abcdefghijklmn", Category.PASSWORD, "MYZORBLAX_PASSWORD")
+    assert "zorblax" not in e.name.lower() and e.key is None
+
+
+def test_placeholder_name_never_contains_term(make_repo, fake):
+    pw = fake.password()
+    repo = make_repo({"config.php": f"<?php $MYZORBLAX_PASSWORD = '{pw}';\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    names = [e.name for e in p.result.registry.entries()]
+    assert names and all("zorblax" not in n.lower() for n in names)
+    assert pw not in (p.ws / "config.php").read_text()
+    assert "zorblax" not in (p.ws / "AI_SAFE_PLACEHOLDERS.md").read_text().lower()
+
+
+# -- CLI (ruling 5 and the experimental notice) -------------------------------------
+
+
+def _cli_repo(make_repo, extra: dict[str, str] | None = None):
+    files = {"a.txt": "x\n", "ai-safe.terms.yaml": TERMS,
+             "ai-safe.yaml": "version: 1\nscanner:\n  engine: builtin\nsanitization:\n  terms:\n    enabled: true\n"}
+    files.update(extra or {})
+    repo = make_repo(files)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "fix Zorblax report")
+    return repo
+
+
+def test_cli_history_summary_maps_terms(make_repo):
+    repo = _cli_repo(make_repo)
+    res = CliRunner().invoke(app, ["history-summary", str(repo)])
+    assert res.exit_code == 0, res.output
+    assert "fix ProductX report" in res.output
+    assert "zorblax" not in res.output.lower()
+
+
+def test_cli_start_prints_experimental_notice(make_repo):
+    repo = _cli_repo(make_repo)
+    res = CliRunner().invoke(app, ["start", str(repo)])
+    assert res.exit_code == 0, res.output
+    assert 'term mapping is EXPERIMENTAL - see README "Term mapping"' in res.output
+    assert "zorblax" not in res.output.lower()

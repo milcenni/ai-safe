@@ -123,6 +123,7 @@ class PlaceholderRegistry:
         # identity -> location -> keys seen there (for SHARED naming)
         self._uses: dict[str, dict[tuple, set[str]]] = {}
         self._frozen = False
+        self._term_needles: list[str] = []  # see rename_term_names
 
     def get(self, secret: str) -> PlaceholderEntry | None:
         return self.by_secret.get(secret) or self.by_secret.get(secret.lower().rstrip("."))
@@ -186,6 +187,7 @@ class PlaceholderRegistry:
         if any(x in _alnum(entry.name.removeprefix(PLACEHOLDER_PREFIX)) for x in values) or (
                 entry.key and any(x in _alnum(entry.key) for x in values)):
             self._rename(entry, values)
+        self._fix_term_names(entry)
         return entry
 
     def finalize_shared(self) -> list[PlaceholderEntry]:
@@ -233,6 +235,39 @@ class PlaceholderRegistry:
             raise RedactionError("cannot derive a safe placeholder name")
         e.name = candidate
         self.by_name[candidate] = e
+
+    def rename_term_names(self, terms: list[str]) -> int:
+        """Term mapping safety net. ``key_transform`` maps keys with the
+        boundary-aware matcher, which deliberately skips concatenations such as
+        ``MYTERM_KEY``. Any name or key that still contains a term (compared
+        case-insensitively, ignoring separators, as a plain substring) is
+        renamed to a key-free ``<CATEGORY>_<fingerprint>`` form; SHARED aliases
+        containing a term are dropped. The terms also apply to every later
+        :meth:`register_late` entry. Returns the number of renamed entries."""
+        self._term_needles = sorted({n for n in (_alnum(t) for t in terms) if n})
+        renamed = 0
+        for e in list(self.by_name.values()):
+            renamed += self._fix_term_names(e)
+        return renamed
+
+    def _fix_term_names(self, e: PlaceholderEntry) -> int:
+        needles = self._term_needles
+        if not needles:
+            return 0
+
+        def has_term(text: str) -> bool:
+            t = _alnum(text)
+            return any(n in t for n in needles)
+
+        e.also_used_as = [k for k in e.also_used_as if not has_term(k)]
+        # Without a key the name is <CATEGORY>/SHARED/<fingerprint> only: nothing user-derived.
+        if e.key is None:
+            return 0
+        bare = re.sub(r"^AI_SAFE_[A-Z]+?_", "", e.name) if e.restorable else e.name.removeprefix(PLACEHOLDER_PREFIX)
+        if not (has_term(bare) or has_term(e.key)):
+            return 0
+        self._rename(e, [])
+        return 1
 
     def fix_unsafe_names(self) -> int:
         """No placeholder name (or stored key) may contain any detected value,

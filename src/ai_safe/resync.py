@@ -41,7 +41,8 @@ from ai_safe.workspace import (
 )
 
 PENDING_REASON = "workspace has changes not integrated - run ai-safe integrate, or resync --discard"
-STATE_ITEMS = ("manifest.json", "credential-map.json", "credential-secrets.enc", "infra-map.json", "snapshot")
+STATE_ITEMS = ("manifest.json", "credential-map.json", "credential-secrets.enc", "infra-map.json", "snapshot",
+               "term-map.json")
 
 
 @dataclass

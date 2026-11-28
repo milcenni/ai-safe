@@ -22,11 +22,11 @@ import os
 import re
 import stat
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ai_safe import git_history as gh
 from ai_safe.classifier import ClaudePath, claude_path_policy, sensitive_match
-from ai_safe.config import AISafeConfig
+from ai_safe.config import AISafeConfig, ConfigError
 from ai_safe.detectors import PRIVATE_KEY_HEADER, PUTTY_KEY
 from ai_safe.credential_map import CredentialMap, save_infra_map
 from ai_safe.infra import pseudonym
@@ -48,6 +48,7 @@ from ai_safe.security import (
     symlink_escapes,
     write_private_file,
 )
+from ai_safe.terms import TermMap, TermMapper, load_terms, preflight, save_term_map
 from ai_safe.workspace import (
     HISTORY_SUMMARY_FILE,
     PLACEHOLDERS_FILE,
@@ -72,6 +73,13 @@ class ManifestEntry:
     sha256: str | None = None          # of the sanitized content (workspace copy)
     original_digest: str | None = None  # keyed HMAC of the original bytes
     mode: int | None = None
+    ws_path: str | None = None  # term mapping: workspace path, only when it differs from ``path``
+
+    def public(self) -> dict:
+        d = asdict(self)
+        if d["ws_path"] is None:
+            del d["ws_path"]  # unchanged manifest when term mapping is off
+        return d
 
 
 @dataclass
@@ -107,6 +115,8 @@ class Sanitizer:
         self.salt = salt
         self.excludes = cfg.sanitization.all_excludes()
         self._team_settings: dict | None = None
+        self._term_map: TermMap | None = None
+        self._warnings: list[str] = []
 
     def candidates(self, scan: ScanResult) -> list[str]:
         dummy = ScanResult(root=scan.root, is_git=scan.is_git)
@@ -122,7 +132,11 @@ class Sanitizer:
         root = scan.root
         ws = session.workspace_path
         self._team_settings = None  # never carry one repository's settings into another run
-        registry = PlaceholderRegistry(self.salt, self.cfg.sanitization.placeholders.deterministic)
+        self._warnings = []
+        self._term_map = self._term_preflight(scan) if self.cfg.sanitization.terms.enabled else None
+        mapper = self._term_map.mapper if self._term_map else None
+        registry = PlaceholderRegistry(self.salt, self.cfg.sanitization.placeholders.deterministic,
+                                       key_transform=mapper.apply_key if mapper else None)
 
         # Pre-register in a deterministic order: working-tree findings first.
         exact = [f for f in scan.findings if f.exact and f.secret]
@@ -142,6 +156,11 @@ class Sanitizer:
             registry.fix_unsafe_names()
         except RedactionError:
             raise SecurityError("could not derive safe placeholder names - aborting (fail closed)") from None
+        if mapper:
+            try:
+                registry.rename_term_names([r.term for r in mapper.rules])
+            except RedactionError:
+                raise SecurityError("could not derive safe placeholder names - aborting (fail closed)") from None
         global_secrets = sorted({f.secret for f in exact}, key=len, reverse=True)
 
         by_file: dict[str, list[Finding]] = {}
@@ -151,19 +170,26 @@ class Sanitizer:
 
         entries: list[ManifestEntry] = []
         for rel in self.candidates(scan):
-            entries.append(self._process(root, ws, rel, by_file.get(rel, []), registry, global_secrets))
+            entry = self._process(root, ws, rel, by_file.get(rel, []), registry, global_secrets)
+            if self._term_map:
+                ws_rel = self._term_map.to_workspace(entry.path)
+                entry.ws_path = ws_rel if ws_rel != entry.path else None
+            entries.append(entry)
 
-        warnings = self._final_sweep(ws, entries, registry)
+        warnings = self._warnings + self._final_sweep(ws, entries, registry)
         state_root_path = Path(session.state_dir).parent.parent
         warnings += self._sweep_merged_settings(state_root_path, entries, registry, global_secrets)
 
         if self.cfg.sanitization.history_summary and scan.is_git:
-            text = history_summary(root, self.scanner, registry, self.cfg.sanitization.history_summary_max_commits)
+            text = history_summary(root, self.scanner, registry, self.cfg.sanitization.history_summary_max_commits,
+                                   mapper=mapper)
             write_private_file(ws / HISTORY_SUMMARY_FILE, text, mode=0o644)
             entries.append(ManifestEntry(HISTORY_SUMMARY_FILE, "generated", "sanitized Git history summary", sha256=sha256_bytes(text.encode())))
 
         cmap = CredentialMap.from_registry(registry)
         placeholders_doc = _placeholders_doc(cmap, scan.engines)
+        if mapper:
+            placeholders_doc = mapper.apply_text(placeholders_doc)
         write_private_file(ws / PLACEHOLDERS_FILE, placeholders_doc, mode=0o644)
         install_claude_integration(ws, state_root_path, self.cfg, self._team_settings)
 
@@ -175,7 +201,7 @@ class Sanitizer:
             "created_at": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),
             "is_git_repository": scan.is_git,
             "engines": list(scan.engines),
-            "files": [asdict(e) for e in entries],
+            "files": [e.public() for e in entries],
             "summary": {
                 "sanitized": sum(1 for e in entries if e.action == "sanitized"),
                 "copied": sum(1 for e in entries if e.action == "copied"),
@@ -184,11 +210,41 @@ class Sanitizer:
             },
         }
         write_private_file(session.manifest_path, json.dumps(manifest, indent=2))
+        if self._term_map:
+            save_term_map(session.state_path, self._term_map)
         take_snapshot(ws, session.snapshot_dir)
         session.status = "sanitized"
         session.history_only_secrets = len({f.fingerprint for f in scan.secrets_only_in_history})
         session.save()
         return SanitizeResult(session, entries, registry, cmap, warnings)
+
+    def _term_preflight(self, scan: ScanResult) -> TermMap:
+        """Load the rules and refuse to start when mapping could not be undone (fail closed)."""
+        try:
+            rules = load_terms(scan.root)
+        except ConfigError as exc:
+            raise SecurityError(f"term mapping: {exc}") from None
+        try:
+            mapper = TermMapper(rules)
+        except ValueError as exc:
+            raise SecurityError(f"term mapping: {exc}") from None
+        files = [rel for rel in self.candidates(scan) if self._may_be_copied(rel)]
+        term_map, errors = preflight(scan.root, files, mapper, max_bytes=self.cfg.scanner.max_file_size_kb * 1024)
+        if errors:
+            raise SecurityError("term mapping cannot start (fail closed):\n" + "\n".join(f"  - {e}" for e in errors))
+        return term_map
+
+    def _may_be_copied(self, rel: str) -> bool:
+        """Cheap path-only pre-filter: paths that are always excluded never reach the workspace."""
+        try:
+            relp = safe_relpath(rel)
+        except SecurityError:
+            return False
+        if is_git_metadata_path(relp):
+            return False
+        if claude_path_policy(rel) is not ClaudePath.SETTINGS and str(relp) in generated_paths():
+            return False
+        return sensitive_match(rel, self.excludes) is None
 
     # ------------------------------------------------------------------
 
@@ -214,17 +270,28 @@ class Sanitizer:
         pat = sensitive_match(rel, self.excludes)
         if pat:
             return excluded(f"sensitive path (matches {pat!r})")
+        tm = self._term_map
+        mapper = tm.mapper if tm else None
+        ws_rel = tm.to_workspace(rel) if tm else rel
+        if ws_rel != rel:
+            # The mapped name must not land on a path ai-safe treats specially.
+            if (ws_rel in generated_paths() or claude_path_policy(ws_rel) is not claude_path_policy(rel)
+                    or sensitive_match(ws_rel, self.excludes) or is_git_metadata_path(PurePosixPath(ws_rel))):
+                return excluded("mapped path is a reserved or sensitive path")
         src = root / rel
         try:
             st = os.lstat(src)
         except FileNotFoundError:
             return excluded("missing from working tree")
-        dst = ws / rel
+        dst = ws / ws_rel
         if stat.S_ISLNK(st.st_mode):
             if self.cfg.security.reject_symlinks or symlink_escapes(src, root):
                 return excluded("symlink (rejected)")
+            target = os.readlink(src)
+            if mapper:
+                target = mapper.apply_path(target)
             dst.parent.mkdir(parents=True, exist_ok=True)
-            os.symlink(os.readlink(src), dst)
+            os.symlink(target, dst)
             return ManifestEntry(rel, "copied", "internal symlink")
         if not stat.S_ISREG(st.st_mode):
             return excluded("not a regular file")
@@ -245,6 +312,8 @@ class Sanitizer:
                 return excluded("binary file contains credential-like data", digest)
             if any(len(s) >= CHECK_MIN_LEN and s in latin for s in global_secrets):
                 return excluded("binary file contains a known secret value", digest)
+            if mapper and mapper.find(latin):
+                return excluded("binary file contains a mapped term", digest)
             self._write(dst, data, mode)
             return ManifestEntry(rel, "copied", "allowlisted binary", sha256=sha256_bytes(data), original_digest=digest, mode=mode)
 
@@ -257,10 +326,15 @@ class Sanitizer:
             outcome = redact_text(text, rel, findings, registry, self.scanner.detector, global_secrets)
         except RedactionError as exc:
             return excluded(f"unresolved secret - fail closed ({exc})", digest)
+        out_text = outcome.text
+        if mapper:
+            out_text = mapper.apply_text(out_text)
+            self._warnings += [f"{ws_rel}:{line}: rule #{n} spans lines - not mapped"
+                               for line, n in mapper.split_line_warnings(out_text)]
         if is_settings:
             # Never written here: install_claude_integration writes the merged file.
             try:
-                parsed = json.loads(outcome.text)
+                parsed = json.loads(out_text)
             except ValueError:
                 return excluded("invalid JSON in .claude/settings.json (not merged)", digest)
             if not isinstance(parsed, dict):
@@ -268,7 +342,7 @@ class Sanitizer:
             self._team_settings = parsed
             return ManifestEntry(rel, "merged", "merged into generated .claude/settings.json",
                                  outcome.replacements, outcome.placeholders, original_digest=digest)
-        out = outcome.text.encode("utf-8")
+        out = out_text.encode("utf-8")
         self._write(dst, out, mode)
         action = "sanitized" if outcome.replacements else "copied"
         return ManifestEntry(rel, action, None, outcome.replacements, outcome.placeholders, sha256_bytes(out), digest, mode)
@@ -297,27 +371,34 @@ class Sanitizer:
         decoded = json.dumps(merged, indent=2, ensure_ascii=False)
         known = {e.secret for e in registry.entries() if len(e.secret) >= CHECK_MIN_LEN}
         known |= {s for s in global_secrets if len(s) >= CHECK_MIN_LEN}
-        hit = False
+        reason = None
         for text in (written, decoded):
             if any(s in text for s in known) or PRIVATE_KEY_HEADER.search(text) or PUTTY_KEY.search(text):
-                hit = True
+                reason = "credential-like value"
             elif any(not is_placeholder_value(m.secret) for m in self.scanner.detector.scan_text(text, CLAUDE_SETTINGS)):
-                hit = True
-        if not hit:
+                reason = "credential-like value"
+        if reason is None and self._term_map is not None:
+            # Mapping ran on the raw team JSON: a term spelled with \uXXXX escapes appears only now.
+            team = json.dumps(self._team_settings, indent=2, ensure_ascii=False)
+            if self._term_map.mapper.leftovers(team):
+                reason = "mapped term"
+        if reason is None:
             return []
         self._team_settings = None
         for e in entries:
             if e.action == "merged":
                 e.action = "excluded"
-                e.reason = "credential-like value in merged .claude/settings.json - fail closed (not merged)"
+                e.reason = f"{reason} in merged .claude/settings.json - fail closed (not merged)"
                 e.replacements, e.placeholders = 0, []
-        return [f"{CLAUDE_SETTINGS}: team settings not merged (credential-like value after JSON decoding)"]
+        return [f"{CLAUDE_SETTINGS}: team settings not merged ({reason} after JSON decoding)"]
 
     def _final_sweep(self, ws: Path, entries: list[ManifestEntry], registry: PlaceholderRegistry) -> list[str]:
-        """Remove any written file that still contains a known secret value."""
+        """Remove any written file that still contains a known secret value
+        (or, with term mapping, a mapped term)."""
+        warnings = self._sweep_terms(ws, entries)
         known = [e for e in registry.entries() if len(e.secret) >= CHECK_MIN_LEN and e.propagate in (EXPAND, TOKEN)]
         if not known:
-            return []
+            return warnings
         pattern = re.compile("|".join(re.escape(e.secret) for e in sorted(known, key=lambda e: len(e.secret), reverse=True)))
         token_only = {e.secret for e in known if e.propagate == TOKEN}
 
@@ -329,23 +410,46 @@ class Sanitizer:
                         return True
             return False
 
-        warnings = []
         for e in entries:
             if e.action not in ("sanitized", "copied"):
                 continue
-            p = ws / e.path
+            p = ws / (e.ws_path or e.path)
             if p.is_symlink() or not p.is_file():
                 continue
             content = p.read_bytes().decode("utf-8", "replace") if not is_binary(p.read_bytes()) else p.read_bytes().decode("latin-1")
             if pattern.search(content) and leaked(content):
                 secure_remove_file(p, shred=True)
                 e.action, e.reason, e.sha256 = "excluded", "known secret value still present after redaction - fail closed", None
-                warnings.append(f"{e.path}: removed from workspace (known secret value present)")
+                warnings.append(f"{e.ws_path or e.path}: removed from workspace (known secret value present)")
+        return warnings
+
+    def _sweep_terms(self, ws: Path, entries: list[ManifestEntry]) -> list[str]:
+        if self._term_map is None:
+            return []
+        mapper = self._term_map.mapper
+        warnings = []
+        for e in entries:
+            if e.action not in ("sanitized", "copied"):
+                continue
+            p = ws / (e.ws_path or e.path)
+            if p.is_symlink() or not p.is_file():
+                continue
+            data = p.read_bytes()
+            if is_binary(data):
+                continue  # allowlisted binaries holding a term were excluded in _process
+            hits = mapper.leftovers(data.decode("utf-8"))
+            if hits:
+                secure_remove_file(p, shred=True)
+                e.action, e.reason, e.sha256 = "excluded", "mapped term still present - fail closed", None
+                rules = ", ".join(f"#{n}" for n in sorted({n for _, n in hits}))
+                warnings.append(f"{e.ws_path or e.path}: removed from workspace (mapped term still present, rule {rules})")
         return warnings
 
 
-def history_summary(repo: Path, scanner: Scanner, registry: PlaceholderRegistry, max_commits: int) -> str:
-    """Sanitized summary of Git history: no diffs, no authors, redacted subjects."""
+def history_summary(repo: Path, scanner: Scanner, registry: PlaceholderRegistry, max_commits: int,
+                    mapper: TermMapper | None = None) -> str:
+    """Sanitized summary of Git history: no diffs, no authors, redacted subjects.
+    With term mapping, subjects and paths show replacements instead of terms."""
     stats = gh.history_stats(repo)
     lines = [
         "# Sanitized Git history summary",
@@ -367,12 +471,14 @@ def history_summary(repo: Path, scanner: Scanner, registry: PlaceholderRegistry,
         for m in sorted(scanner.detector.scan_text(subject, "<subject>"), key=lambda m: m.start, reverse=True):
             subject = subject[: m.start] + "[REDACTED]" + subject[m.end:]
         subject = REDACTOR.redact(subject)
+        if mapper:
+            subject = mapper.apply_text(subject)
         lines.append(f"## {c.short} - {c.date}")
         lines.append("")
         lines.append(subject.replace("\n", " "))
         lines.append("")
         for status, path in c.files[:200]:
-            lines.append(f"- `{status}` {path}")
+            lines.append(f"- `{status}` {mapper.apply_path(path) if mapper else path}")
         lines.append("")
     return "\n".join(lines) + "\n"
 

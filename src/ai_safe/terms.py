@@ -13,8 +13,12 @@ may itself contain a term.
 from __future__ import annotations
 
 import bisect
+import json
+import os
 import re
-from dataclasses import dataclass
+import stat
+from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Literal
 
@@ -23,7 +27,7 @@ from pydantic import ConfigDict, Field, ValidationError, model_validator
 
 from ai_safe.config import ConfigError, _Strict
 from ai_safe.infra import PSEUDONYM_RE
-from ai_safe.security import ANY_PLACEHOLDER_RE
+from ai_safe.security import ANY_PLACEHOLDER_RE, SecurityError, is_binary, write_private_file
 
 TERMS_FILENAME = "ai-safe.terms.yaml"
 
@@ -390,3 +394,188 @@ class TermMapper:
             return []
         newlines = _newlines(text)
         return [(_line_no(newlines, m.start), m.rule + 1) for m in matches]
+
+
+# ---------------------------------------------------------------------------
+# Session state: the path map
+# ---------------------------------------------------------------------------
+
+TERM_MAP_FILE = "term-map.json"
+
+
+@dataclass
+class TermMap:
+    """Rules plus the original <-> workspace path maps of one session.
+
+    ``paths`` and ``dirs`` hold only entries whose workspace form differs.
+    Stored in the session state directory (never in the workspace): it holds
+    the terms.
+    """
+
+    rules: list[TermRule]
+    paths: dict[str, str] = field(default_factory=dict)
+    dirs: dict[str, str] = field(default_factory=dict)
+
+    @cached_property
+    def mapper(self) -> TermMapper:
+        return TermMapper(self.rules)
+
+    @cached_property
+    def _ws_to_orig(self) -> dict[str, str]:
+        return {v: k for k, v in self.paths.items()}
+
+    @cached_property
+    def _ws_dirs(self) -> dict[str, str]:
+        return {v: k for k, v in self.dirs.items()}
+
+    @staticmethod
+    def _via_dirs(path: str, dirs: dict[str, str]) -> tuple[str, str] | None:
+        """``(mapped dir, rest)`` for the longest ``dirs`` key prefixing ``path``."""
+        best = None
+        for src in dirs:
+            if path.startswith(src + "/") and (best is None or len(src) > len(best)):
+                best = src
+        if best is None:
+            return None
+        return dirs[best], path[len(best) + 1:]
+
+    def to_original(self, ws_path: str) -> str:
+        if ws_path in self._ws_to_orig:
+            return self._ws_to_orig[ws_path]
+        hit = self._via_dirs(ws_path, self._ws_dirs)
+        if hit is not None:
+            return f"{hit[0]}/{self.mapper.reverse_path(hit[1])}"
+        return self.mapper.reverse_path(ws_path)
+
+    def to_workspace(self, orig_path: str) -> str:
+        if orig_path in self.paths:
+            return self.paths[orig_path]
+        hit = self._via_dirs(orig_path, self.dirs)
+        if hit is not None:
+            return f"{hit[0]}/{self.mapper.apply_path(hit[1])}"
+        return self.mapper.apply_path(orig_path)
+
+
+def save_term_map(state_dir: Path, tm: TermMap) -> None:
+    doc = {
+        "version": 1,
+        "rules": [r.model_dump(by_alias=True) for r in tm.rules],
+        "paths": dict(sorted(tm.paths.items())),
+        "dirs": dict(sorted(tm.dirs.items())),
+    }
+    write_private_file(Path(state_dir) / TERM_MAP_FILE, json.dumps(doc, indent=2, ensure_ascii=False))
+
+
+def load_term_map(state_dir: Path) -> TermMap | None:
+    """The session's term map, or ``None`` when term mapping was off for it."""
+    path = Path(state_dir) / TERM_MAP_FILE
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise SecurityError(f"{TERM_MAP_FILE} must be a regular file")
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        rules = TermsFile.model_validate({"terms": doc["rules"]}).terms
+        paths, dirs = doc["paths"], doc["dirs"]
+        if doc.get("version") != 1 or not all(
+                isinstance(m, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in m.items())
+                for m in (paths, dirs)):
+            raise ValueError
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, ValidationError):
+        raise SecurityError(f"{TERM_MAP_FILE} is unreadable or invalid (fail closed)") from None
+    return TermMap(rules, paths, dirs)
+
+
+# ---------------------------------------------------------------------------
+# Preflight: refuse to start when mapping could not be undone
+# ---------------------------------------------------------------------------
+
+
+def _first_rule(mapper: TermMapper, path: str) -> int:
+    """1-based number of the first rule that changes ``path``."""
+    for part in path.split("/"):
+        matches = mapper.find(part)
+        if matches:
+            return matches[0].rule + 1
+    return 0
+
+
+def _parents(rel: str) -> list[str]:
+    parts = rel.split("/")[:-1]
+    return ["/".join(parts[: i + 1]) for i in range(len(parts))]
+
+
+def _read_text(path: Path, max_bytes: int | None) -> str | None:
+    """Text of a regular file, or ``None`` (symlink, special, too large, binary)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or (max_bytes is not None and st.st_size > max_bytes):
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if is_binary(data):
+        return None
+    return data.decode("utf-8")
+
+
+def preflight(root: Path, files: list[str], mapper: TermMapper, *,
+              max_bytes: int | None = None) -> tuple[TermMap, list[str]]:
+    """Build the path maps for ``files`` (repository-relative) and list the
+    reasons mapping could not be reversed exactly. Messages show workspace
+    paths and rule numbers only, never a term."""
+    errors: list[str] = []
+    paths: dict[str, str] = {}
+    dirs: dict[str, str] = {}
+    ws_of: dict[str, str] = {}
+    for rel in files:
+        ws = mapper.apply_path(rel)
+        ws_of[rel] = ws
+        if ws != rel:
+            paths[rel] = ws
+        for d in _parents(rel):
+            wd = mapper.apply_path(d)
+            if wd != d:
+                dirs[d] = wd
+
+    # A replacement that already exists would be turned into the term on integration.
+    for rel in files:
+        ws = ws_of[rel]
+        for rule in sorted({m.rule + 1 for m in mapper.find_reverse(rel)}):
+            errors.append(f"{ws}: replacement of rule #{rule} already exists in the project (path)")
+        text = _read_text(Path(root) / rel, max_bytes)
+        if text is None:
+            continue
+        hits = mapper.find_reverse(text)
+        if hits:
+            newlines = _newlines(text)
+            for line, rule in sorted({(_line_no(newlines, m.start), m.rule + 1) for m in hits}):
+                errors.append(f"{ws}:{line}: replacement of rule #{rule} already exists in the project")
+
+    # Two originals sharing one workspace path (compared case-insensitively:
+    # macOS and Windows file systems would merge them).
+    def collisions(originals: list[str], ws_form: dict[str, str]) -> None:
+        groups: dict[str, list[str]] = {}
+        for orig in originals:
+            groups.setdefault(ws_form[orig].casefold(), []).append(orig)
+        for members in groups.values():
+            mapped = [o for o in members if ws_form[o] != o]
+            if len(members) > 1 and mapped:
+                o = sorted(mapped)[0]
+                errors.append(f"path collision for rule #{_first_rule(mapper, o)}: {ws_form[o]}")
+
+    all_dirs = sorted({d for rel in files for d in _parents(rel)})
+    dir_ws = {d: dirs.get(d, d) for d in all_dirs}
+    collisions(list(files), ws_of)
+    collisions(all_dirs, dir_ws)
+    # A file and a directory sharing one workspace path.
+    dir_keys = {w.casefold(): d for d, w in dir_ws.items()}
+    for rel in files:
+        d = dir_keys.get(ws_of[rel].casefold())
+        if d is not None and (ws_of[rel] != rel or dir_ws[d] != d):
+            o = rel if ws_of[rel] != rel else d
+            errors.append(f"path collision for rule #{_first_rule(mapper, o)}: {ws_of[rel]}")
+    return TermMap(list(mapper.rules), paths, dirs), errors

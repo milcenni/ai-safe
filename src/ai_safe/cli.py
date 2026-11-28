@@ -25,6 +25,7 @@ from ai_safe.reporting import _u, console, render_issues, render_review, render_
 from ai_safe.sanitizer import Sanitizer, history_summary
 from ai_safe.scanner import Scanner
 from ai_safe.security import REDACTOR, SecurityError, detect_ai_agent_env, safe_display
+from ai_safe.terms import TermMapper, load_terms, rule_warnings
 from ai_safe.verifier import verify_workspace
 from ai_safe.workspace import Session, SessionStore, install_skills, state_root
 
@@ -133,6 +134,10 @@ def scan(
 
 
 def _sanitize(root, cfg, store, salt, scanner, c, history_summary_flag: bool | None = None):
+    if cfg.sanitization.terms.enabled:
+        c.print('[yellow]term mapping is EXPERIMENTAL - see README "Term mapping"[/yellow]')
+        for w in rule_warnings(load_terms(root)):  # never names a term
+            c.print(f"[yellow]warning:[/yellow] {w}")
     result = scanner.scan(root)
     render_scan(result, c)
     if history_summary_flag is not None:
@@ -539,11 +544,14 @@ def history_summary_cmd(
     if not gh.is_git_repo(root):
         raise SecurityError("not a Git repository")
     result = scanner.scan(root)
-    reg = PlaceholderRegistry(salt)
+    mapper = TermMapper(load_terms(root)) if cfg.sanitization.terms.enabled else None
+    reg = PlaceholderRegistry(salt, key_transform=mapper.apply_key if mapper else None)
     for f in result.findings:
         if f.exact and f.secret:
             reg.register(f.secret, f.category, f.key)
-    text = history_summary(root, scanner, reg, max_commits)
+    if mapper:
+        reg.rename_term_names([r.term for r in mapper.rules])
+    text = history_summary(root, scanner, reg, max_commits, mapper=mapper)
     if output:
         from ai_safe.security import write_private_file
 
