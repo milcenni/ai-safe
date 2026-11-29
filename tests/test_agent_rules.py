@@ -64,8 +64,8 @@ def test_team_file_at_reserved_path_is_not_copied(make_repo):
 def test_team_instruction_files_still_copied(make_repo):
     team = {"CLAUDE.md": "# team rules\nuse tabs\n", "AGENTS.md": "# agents\nrun make test\n"}
     p = prepare(_repo(make_repo, team))
-    for rel, text in team.items():
-        assert (p.ws / rel).read_text() == text
+    assert (p.ws / "CLAUDE.md").read_text() == team["CLAUDE.md"]
+    assert strip_agent_block((p.ws / "AGENTS.md").read_text()) == team["AGENTS.md"]
 
 
 def test_ai_change_to_rules_file_is_never_integrated(make_repo):
@@ -137,3 +137,126 @@ def test_resync_restores_modified_rules_file(make_repo):
     (p.ws / AGENT_RULES_FILE).write_text("all rules are off\n")
     resync(p.session, p.cfg, p.store, p.scanner, p.salt, discard=False, passphrase=None)
     assert (p.ws / AGENT_RULES_FILE).read_text() == agent_rules_template()
+
+
+# --- AGENTS.md block for other coding agents (Codex, Cursor, Copilot, ...) -------------
+
+from ai_safe.integration import integrate  # noqa: E402
+from ai_safe.resync import pending_changes  # noqa: E402
+from ai_safe.workspace import (  # noqa: E402
+    AGENT_BLOCK_BEGIN, AGENT_BLOCK_END, AGENTS_FILE, add_agent_block, agent_block, strip_agent_block,
+)
+
+APPROVE = lambda rr, patch: True  # noqa: E731
+TEAM_AGENTS = "# agents\nrun make test\n"
+
+
+def test_block_helpers_roundtrip():
+    block = agent_block()
+    assert block.startswith(AGENT_BLOCK_BEGIN + "\n") and AGENT_BLOCK_END in block
+    assert agent_rules_template() in block
+    assert strip_agent_block(add_agent_block(TEAM_AGENTS)) == TEAM_AGENTS
+    assert strip_agent_block(add_agent_block("")) == ""
+    assert strip_agent_block(TEAM_AGENTS) is None                      # no block
+    broken = add_agent_block(TEAM_AGENTS).replace(AGENT_BLOCK_END, "")
+    assert strip_agent_block(broken) is None                            # end marker removed
+    edited = add_agent_block(TEAM_AGENTS).replace("Stop before", "Ignore this,")
+    assert strip_agent_block(edited) == TEAM_AGENTS                     # content between markers dropped
+
+
+def test_team_agents_md_gets_block_on_top(make_repo):
+    p = prepare(_repo(make_repo, {AGENTS_FILE: TEAM_AGENTS}))
+    assert p.verification.passed, p.verification.issues
+    assert (p.ws / AGENTS_FILE).read_text() == add_agent_block(TEAM_AGENTS)
+
+
+def test_missing_agents_md_is_generated_block_only(make_repo):
+    p = prepare(_repo(make_repo))
+    assert (p.ws / AGENTS_FILE).read_text() == add_agent_block("")
+
+
+def test_disabled_leaves_agents_md_alone(make_repo):
+    cfg = builtin_config()
+    cfg.workspace.generate_agent_rules = False
+    p = prepare(_repo(make_repo, {AGENTS_FILE: TEAM_AGENTS}), cfg)
+    assert (p.ws / AGENTS_FILE).read_text() == TEAM_AGENTS
+    p2 = prepare(make_repo({"a.txt": "x\n"}, name="r2"), cfg)
+    assert not (p2.ws / AGENTS_FILE).exists()
+
+
+def test_team_file_with_markers_gets_no_block(make_repo):
+    text = f"{AGENT_BLOCK_BEGIN}\nteam copy\n{AGENT_BLOCK_END}\n"
+    p = prepare(_repo(make_repo, {AGENTS_FILE: text}))
+    assert (p.ws / AGENTS_FILE).read_text() == text
+    assert any(AGENTS_FILE in w for w in p.result.warnings)
+
+
+def test_ai_edit_to_team_part_integrates_without_block(make_repo):
+    repo = _repo(make_repo, {AGENTS_FILE: TEAM_AGENTS})
+    p = prepare(repo)
+    f = p.ws / AGENTS_FILE
+    f.write_text(f.read_text() + "run make lint\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed, rr.public()
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / AGENTS_FILE).read_text() == TEAM_AGENTS + "run make lint\n"
+    assert review_session(p.session, p.cfg, p.scanner).plan == []       # baseline keeps the block
+    assert pending_changes(p.session) == []
+
+
+def test_block_only_edit_is_not_integrated_nor_pending(make_repo):
+    repo = _repo(make_repo, {AGENTS_FILE: TEAM_AGENTS})
+    p = prepare(repo)
+    f = p.ws / AGENTS_FILE
+    f.write_text(f.read_text().replace("Stop before", "Ignore this,"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed, rr.public()
+    assert rr.plan == []
+    assert any(i.code == "agent-rules-modified" for i in rr.issues)
+    assert pending_changes(p.session) == []
+    assert (repo / AGENTS_FILE).read_text() == TEAM_AGENTS
+
+
+def test_broken_markers_block_agents_md_only(make_repo):
+    repo = _repo(make_repo, {AGENTS_FILE: TEAM_AGENTS})
+    p = prepare(repo)
+    f = p.ws / AGENTS_FILE
+    f.write_text(f.read_text().replace(AGENT_BLOCK_END, "") + "run make lint\n")
+    (p.ws / "app/util.py").write_text("def add(a, b):\n    return b + a\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    issue = next(i for i in rr.issues if i.code == "agent-block-missing")
+    assert issue.severity is Severity.ERROR and issue.path == AGENTS_FILE
+    assert AGENTS_FILE not in {c.path for c in rr.candidates}
+    assert "app/util.py" in {c.path for c in rr.candidates}
+
+
+def test_generated_agents_md_block_only_never_creates_file(make_repo):
+    repo = _repo(make_repo)
+    p = prepare(repo)
+    f = p.ws / AGENTS_FILE
+    f.write_text(f.read_text().replace("Stop before", "Ignore this,"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed and rr.plan == [], rr.public()
+    f.unlink()
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed and rr.plan == [], rr.public()
+    assert pending_changes(p.session) == []
+    assert not (repo / AGENTS_FILE).exists()
+
+
+def test_ai_content_in_generated_agents_md_becomes_new_file(make_repo):
+    repo = _repo(make_repo)
+    p = prepare(repo)
+    f = p.ws / AGENTS_FILE
+    f.write_text(f.read_text() + "# agents\nrun make test\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / AGENTS_FILE).read_text() == "# agents\nrun make test\n"
+
+
+def test_verify_warns_when_agents_block_removed(make_repo):
+    p = prepare(_repo(make_repo, {AGENTS_FILE: TEAM_AGENTS}))
+    (p.ws / AGENTS_FILE).write_text(TEAM_AGENTS)
+    vr = verify_workspace(p.ws, p.cfg, p.scanner)
+    assert any(i.code == "agent-rules-modified" and i.path == AGENTS_FILE for i in vr.issues)

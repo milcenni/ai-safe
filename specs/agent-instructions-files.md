@@ -30,7 +30,21 @@ ai-safe writes its own **`.claude/rules/ai-safe.md`** into the workspace.
 - `verify` of an ai-safe workspace (marker present) warns (`agent-rules-modified`) when the file is missing or
   differs from the template. With the option off, an AI-written file at that path is an unexpected `.claude/` file.
 
+## AGENTS.md for other coding agents
+
+Codex, Cursor, Copilot and others read `AGENTS.md`, not `.claude/rules/`. The workspace's root `AGENTS.md` gets
+the same rules as a marked block on top (`<!-- ai-safe:begin ... -->` ... `<!-- ai-safe:end -->`), or is generated
+from the block alone when the original has none.
+
+- Review and integrate strip the block from both sides first; only the team part can reach the original.
+- Block-only changes are not integrated and are not pending for resync. A generated block-only file never creates
+  `AGENTS.md` in the original unless the AI added content to it.
+- Broken markers: `agent-block-missing` ERROR for `AGENTS.md` only (fail closed).
+- A team `AGENTS.md` that already contains the markers gets no block (warning).
+- When the project has no `CLAUDE.md`, Claude Code also reads `AGENTS.md`, so the rules appear twice (a few hundred
+  extra tokens).
+
 ## Out of scope
 
-- Other coding agents that read only `AGENTS.md` (Codex and others) do not load `.claude/rules/`.
+- Nested `AGENTS.md` files in subdirectories get no block.
 - The team's own `.claude/rules/**` files stay excluded from the workspace, as today.

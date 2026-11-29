@@ -32,7 +32,7 @@ from ai_safe.scanner import Scanner
 from ai_safe.security import MARKER_FILE, hmac_fingerprint, is_binary, is_placeholder_value, is_within, symlink_target_escapes, walk_nofollow
 from ai_safe.terms import TermMap, load_term_map
 from ai_safe.verify_checks import run_checks
-from ai_safe.workspace import AGENT_RULES_FILE, agent_rules_template, generated_paths, tree_hash
+from ai_safe.workspace import AGENT_RULES_FILE, AGENTS_FILE, agent_block, agent_rules_template, generated_paths, tree_hash
 
 _TOKEN_SPLIT = re.compile(r"[\s\"'`,;()\[\]{}<>|]+")
 
@@ -155,6 +155,15 @@ def verify_workspace(
             report.add(Severity.WARNING, "agent-rules-modified", AGENT_RULES_FILE,
                        "ai-safe agent rules missing or modified - AI sessions may not load the credential rule "
                        "(run ai-safe resync to restore)")
+        agents = ws / AGENTS_FILE
+        try:
+            block_ok = not agents.is_symlink() and agents.read_text(encoding="utf-8").startswith(agent_block())
+        except (OSError, UnicodeDecodeError):
+            block_ok = False
+        if not block_ok:
+            report.add(Severity.WARNING, "agent-rules-modified", AGENTS_FILE,
+                       "ai-safe's rules block missing or modified at the top of AGENTS.md - other coding agents "
+                       "may not see the credential rule (run ai-safe resync to restore)")
 
     entries = walk_nofollow(ws, max_bytes=max_bytes)
     root_children = {e.rel for e in entries if "/" not in e.rel}

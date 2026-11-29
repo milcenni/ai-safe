@@ -30,7 +30,7 @@ import os
 import re
 import stat
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from ai_safe import git_history as gh
@@ -63,7 +63,7 @@ from ai_safe.security import (
 )
 from ai_safe.terms import TermMap, TermMapper, load_term_map
 from ai_safe.verifier import known_secret_hits
-from ai_safe.workspace import Session, SessionStore, generated_paths
+from ai_safe.workspace import AGENT_BLOCK_BEGIN, AGENTS_FILE, Session, SessionStore, agent_block, generated_paths, strip_agent_block
 
 _ASSIGN_PLACEHOLDER = re.compile(r"(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[\"']?\s*(?::=|=>|=|:)\s*[\"'`]?\$\{(?P<name>AI_SAFE_SECRET_[A-Z0-9_]+)\}")
 _ASSIGN_LITERAL = r"{key}[\"']?\s*(?::=|=>|=|:)\s*(?P<q>[\"'`])(?P<value>[^\"'`\n]+)(?P=q)"
@@ -336,6 +336,13 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
             for rule in sorted({r for part in path.split("/") for _line, r in tm.mapper.leftovers(part)}):
                 report.add(Severity.WARNING, "term-introduced", path, f"AI wrote the original text of rule #{rule} in the path")
 
+        full_agents: bytes | None = None
+        if path == AGENTS_FILE and has_agent_block(ch.old):
+            full_agents = ch.new.data if ch.new else None
+            ch = _strip_agents_change(report, ch, manifest_files.get(path) or {})
+            if ch is None:
+                continue
+
         if ch.kind == "deleted":
             _review_deletion(report, ch, manifest_files, expected, cfg, repo, salt, orig=orig)
             continue
@@ -386,6 +393,8 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
             _plan_added(report, path, new_bytes, ch, repo, restore=restore, orig=orig, tm=tm)
         elif ch.kind in ("modified", "mode_changed"):
             _plan_modified(report, path, new_bytes, new_text, ch, expected, repo, salt, restore=restore, orig=orig, tm=tm)
+        if full_agents is not None and report.candidates and report.candidates[-1].key == path:
+            report.candidates[-1].source = full_agents  # the review baseline keeps ai-safe's block
 
     if php_changes:
         _php_dataflow_checks(report, baseline, php_changes, ast=scanner.php_ast)
@@ -588,6 +597,63 @@ def _ignore_rule_checks(report: ReviewReport, path: str, old_text: str, new_text
                    "secrets to git add - apply manually if intended")
         return True
     return False
+
+
+def has_agent_block(entry: EntryInfo | None) -> bool:
+    """The snapshot's AGENTS.md carries ai-safe's block (ai-safe wrote it, so it is trusted)."""
+    return bool(entry and entry.kind == "file" and entry.data is not None
+                and entry.data.startswith(AGENT_BLOCK_BEGIN.encode()))
+
+
+def _team_entry(entry: EntryInfo, text: str) -> EntryInfo:
+    data = text.encode("utf-8")
+    return replace(entry, data=data, sha256=sha256_bytes(data), size=len(data))
+
+
+def agents_block_only(ch: FileChange) -> bool:
+    """An AGENTS.md change that touches only ai-safe's block (or deletes a block-only file):
+    nothing of it is ever integrated, so it is not pending work either."""
+    if ch.path != AGENTS_FILE or not has_agent_block(ch.old):
+        return False
+    old_team = strip_agent_block(ch.old.data.decode("utf-8", "replace"))
+    if ch.kind == "deleted":
+        return old_team == ""
+    if not ch.new or ch.new.data is None:
+        return False
+    new_team = strip_agent_block(ch.new.data.decode("utf-8", "replace"))
+    return new_team is not None and new_team == old_team
+
+
+def _strip_agents_change(report: ReviewReport, ch: FileChange, entry: dict) -> FileChange | None:
+    """Review AGENTS.md without ai-safe's block: only the team part can reach the original."""
+    old_team = strip_agent_block(ch.old.data.decode("utf-8", "replace"))
+    if old_team is None:
+        return ch
+    generated = entry.get("action") == "generated"  # the original has no AGENTS.md
+    if ch.kind == "deleted":
+        if generated:
+            report.skipped.append(f"{ch.path} (ai-safe generated AGENTS.md - not integrated)")
+            return None
+        return ch
+    if not ch.new or ch.new.kind != "file" or ch.new.data is None or is_binary(ch.new.data):
+        return ch
+    new_text = ch.new.data.decode("utf-8", "replace")
+    new_team = strip_agent_block(new_text)
+    if new_team is None:
+        report.add(Severity.ERROR, "agent-block-missing", ch.path,
+                   "AGENTS.md no longer starts with ai-safe's intact begin/end markers - the team part cannot "
+                   "be separated from ai-safe's rules; apply the change manually")
+        return None
+    if not new_text.startswith(agent_block()):
+        report.add(Severity.WARNING, "agent-rules-modified", ch.path,
+                   "AI changed ai-safe's rules block in AGENTS.md - that part is never integrated")
+    if new_team == old_team:
+        report.skipped.append(f"{ch.path} (only ai-safe's rules block changed - not integrated)")
+        return None
+    new = _team_entry(ch.new, new_team)
+    if generated:
+        return FileChange(ch.path, "added", None, new)
+    return FileChange(ch.path, ch.kind, _team_entry(ch.old, old_team), new)
 
 
 def _review_deletion(report: ReviewReport, ch: FileChange, manifest_files: dict, expected: dict[str, str | None],

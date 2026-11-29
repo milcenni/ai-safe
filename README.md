@@ -394,10 +394,17 @@ secret values.
 - `.claude/rules/ai-safe.md`: a short rules file (about 20 lines) that Claude Code loads at the start of
   every session, unlike a skill, which loads only when the agent invokes it. It holds the credential
   exposure rule (stop, report type and location only, recommend rotation, wait for your decision), a
-  pointer to the `ai-safe` skill and the workspace boundaries. Your team's `CLAUDE.md` and `AGENTS.md` are
-  copied unchanged and keep loading. AI changes to this file are never integrated, and `verify` warns
-  (`agent-rules-modified`) when it is missing or modified. Turn it off with
-  `workspace.generate_agent_rules: false`.
+  pointer to the `ai-safe` skill and the workspace boundaries. Your team's `CLAUDE.md` is copied unchanged
+  and keeps loading. AI changes to this file are never integrated.
+- `AGENTS.md` (for Codex, Cursor, Copilot and other agents that read it): the same rules as a block between
+  `<!-- ai-safe:begin ... -->` and `<!-- ai-safe:end -->` on top of your team's `AGENTS.md`, or as the
+  whole file when the project has none. Review strips the block, so only AI changes to your team's part are
+  integrated; a change to the block alone is never integrated and does not count as pending work, and a
+  generated `AGENTS.md` that the AI left as it was never creates a file in the original. If the AI breaks
+  the markers, `AGENTS.md` is not integrated (`agent-block-missing`, ERROR; other files still can be). A team
+  `AGENTS.md` that already contains the markers gets no block (warning at start).
+- `verify` warns (`agent-rules-modified`) when the rules file or the `AGENTS.md` block is missing or
+  modified. Turn both off with `workspace.generate_agent_rules: false`.
 - `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`: reusable skills.
   Each documents purpose, execution boundaries, expected inputs, outputs and failure conditions.
 - `.claude/settings.json`: `permissions.deny` rules for `.env*`, the marker, the ai-safe state directory,

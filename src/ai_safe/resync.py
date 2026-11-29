@@ -17,7 +17,7 @@ from pathlib import Path
 from ai_safe.config import AISafeConfig
 from ai_safe.credential_map import CredentialMap
 from ai_safe.patch_manager import FileChange
-from ai_safe.review import is_tool_metadata, workspace_changes
+from ai_safe.review import agents_block_only, is_tool_metadata, workspace_changes
 from ai_safe.sanitizer import Sanitizer
 from ai_safe.scanner import Scanner
 from ai_safe.security import (
@@ -62,7 +62,7 @@ def pending_changes(session: Session) -> list[FileChange]:
     ws = session.workspace_path
     if session.integrated_tree_hash and tree_hash(ws) == session.integrated_tree_hash:
         return []
-    return [c for c in workspace_changes(session) if not is_tool_metadata(c.path)]
+    return [c for c in workspace_changes(session) if not is_tool_metadata(c.path) and not agents_block_only(c)]
 
 
 def _check_workspace(session: Session, store: SessionStore) -> Path:

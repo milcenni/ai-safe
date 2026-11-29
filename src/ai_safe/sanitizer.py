@@ -50,7 +50,10 @@ from ai_safe.security import (
 )
 from ai_safe.terms import TermMap, TermMapper, load_terms, preflight, save_term_map
 from ai_safe.workspace import (
+    AGENTS_FILE,
     HISTORY_SUMMARY_FILE,
+    add_agent_block,
+    has_agent_markers,
     PLACEHOLDERS_FILE,
     CLAUDE_SETTINGS,
     Session,
@@ -190,6 +193,14 @@ class Sanitizer:
                                    mapper=mapper)
             write_private_file(ws / HISTORY_SUMMARY_FILE, text, mode=0o644)
             entries.append(ManifestEntry(HISTORY_SUMMARY_FILE, "generated", "sanitized Git history summary", sha256=sha256_bytes(text.encode())))
+
+        if self.cfg.workspace.generate_agent_rules and not any(
+                e.path.casefold() == AGENTS_FILE.casefold() for e in entries):
+            # No AGENTS.md in the original: other agents still get the rules (workspace only).
+            text = add_agent_block("")
+            write_private_file(ws / AGENTS_FILE, text, mode=0o644)
+            entries.append(ManifestEntry(AGENTS_FILE, "generated", "ai-safe agent rules for other coding agents",
+                                         sha256=sha256_bytes(text.encode())))
 
         cmap = CredentialMap.from_registry(registry)
         placeholders_doc = _placeholders_doc(cmap, scan.engines)
@@ -347,6 +358,11 @@ class Sanitizer:
                 return excluded("term mapping is not reversible here - fail closed", digest)
             self._warnings += [f"{ws_rel}:{line}: rule #{n} spans lines - not mapped"
                                for line, n in mapper.split_line_warnings(out_text)]
+        if rel == AGENTS_FILE and self.cfg.workspace.generate_agent_rules:
+            if has_agent_markers(out_text):
+                self._warnings.append(f"{AGENTS_FILE}: already contains ai-safe markers - agent rules block not added")
+            else:
+                out_text = add_agent_block(out_text)  # after mapping: the block is ai-safe's own text
         if is_settings:
             # Never written here: install_claude_integration writes the merged file.
             try:
