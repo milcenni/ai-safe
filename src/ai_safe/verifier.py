@@ -132,6 +132,8 @@ def verify_workspace(
         report.add(Severity.INFO, "engines", ".", "builtin detection only: Gitleaks did not run")
     excludes = cfg.sanitization.all_excludes()
     generated = generated_paths()
+    if not cfg.workspace.generate_agent_rules:
+        generated.discard(AGENT_RULES_FILE)  # an AI-written rules file is then an unexpected .claude/ file
     max_bytes = cfg.scanner.max_file_size_kb * 1024
 
     if not ws.is_dir():
@@ -143,7 +145,7 @@ def verify_workspace(
         report.add(Severity.WARNING, "workspace-permissions", ".", "workspace root is accessible by other users")
     if not (ws / MARKER_FILE).is_file():
         report.add(Severity.ERROR, "marker-missing", MARKER_FILE, "workspace marker missing")
-    if cfg.workspace.generate_agent_rules:
+    if cfg.workspace.generate_agent_rules and (ws / MARKER_FILE).is_file():
         rules = ws / AGENT_RULES_FILE
         try:
             intact = not rules.is_symlink() and rules.read_text(encoding="utf-8") == agent_rules_template()

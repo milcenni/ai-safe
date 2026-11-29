@@ -17,4 +17,5 @@ follow the ai-safe skill in `.claude/skills/ai-safe/SKILL.md`.
 
 - Never read anything outside this workspace, `.env*` files, private keys or credential stores.
 - Never guess, request or reconstruct the value behind a placeholder, or a name that was replaced.
-- Never run `ai-safe integrate`, `ai-safe resync` or `ai-safe open`; give the user the command instead.
+- Never run `ai-safe integrate`, `ai-safe resync`, `ai-safe open` or `ai-safe cleanup`; give the user the
+  command instead.

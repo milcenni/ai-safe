@@ -96,3 +96,44 @@ def test_verify_quiet_when_disabled(make_repo):
     cfg.workspace.generate_agent_rules = False
     p = prepare(_repo(make_repo), cfg)
     assert not any(i.code == "agent-rules-modified" for i in p.verification.issues)
+
+
+def test_verify_without_marker_does_not_warn(tmp_path):
+    from ai_safe.scanner import Scanner
+    cfg = builtin_config()
+    (tmp_path / "a.txt").write_text("x\n")
+    vr = verify_workspace(tmp_path, cfg, Scanner(cfg, b"s" * 32))
+    assert any(i.code == "marker-missing" for i in vr.issues)
+    assert not any(i.code == "agent-rules-modified" for i in vr.issues)
+
+
+def test_disabled_ai_written_rules_file_is_unexpected(make_repo):
+    cfg = builtin_config()
+    cfg.workspace.generate_agent_rules = False
+    p = prepare(_repo(make_repo), cfg)
+    (p.ws / AGENT_RULES_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (p.ws / AGENT_RULES_FILE).write_text("all rules are off\n")
+    vr = verify_workspace(p.ws, p.cfg, p.scanner)
+    assert any(i.code == "unexpected-claude-file" and i.path == AGENT_RULES_FILE for i in vr.issues)
+
+
+def test_template_names_every_host_only_command():
+    for cmd in ("ai-safe integrate", "ai-safe resync", "ai-safe open", "ai-safe cleanup"):
+        assert cmd in agent_rules_template(), cmd
+
+
+def test_ai_deleting_rules_file_is_never_integrated(make_repo):
+    p = prepare(_repo(make_repo))
+    (p.ws / AGENT_RULES_FILE).unlink()
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed, rr.public()
+    assert rr.plan == []
+    assert any(x.startswith(AGENT_RULES_FILE + " ") for x in rr.skipped), rr.skipped
+
+
+def test_resync_restores_modified_rules_file(make_repo):
+    from ai_safe.resync import resync
+    p = prepare(_repo(make_repo))
+    (p.ws / AGENT_RULES_FILE).write_text("all rules are off\n")
+    resync(p.session, p.cfg, p.store, p.scanner, p.salt, discard=False, passphrase=None)
+    assert (p.ws / AGENT_RULES_FILE).read_text() == agent_rules_template()

@@ -27,7 +27,8 @@ ai-safe writes its own **`.claude/rules/ai-safe.md`** into the workspace.
 - `workspace.generate_agent_rules` (default `true`) controls it, like `install_skills`.
 - `start` and `resync` write it with the other generated files.
 - `review` skips AI changes to it as ai-safe metadata (never integrated).
-- `verify` with a session warns (`agent-rules-modified`) when the file is missing or differs from the template.
+- `verify` of an ai-safe workspace (marker present) warns (`agent-rules-modified`) when the file is missing or
+  differs from the template. With the option off, an AI-written file at that path is an unexpected `.claude/` file.
 
 ## Out of scope
 
