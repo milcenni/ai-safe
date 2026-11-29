@@ -1138,3 +1138,17 @@ def test_term_map_lookup_scales():
     assert [tm.to_original(p) for p in workspace] == originals
     # Generous bound (a linear scan over all mapped directories takes far longer).
     assert time.perf_counter() - start < 2.0
+
+
+# -- M8: preflight errors are capped ---------------------------------------------------
+
+
+def test_preflight_errors_capped(make_repo):
+    files = {f"f{i:02}.txt": "ProductX\n" for i in range(60)}
+    repo = make_repo({**files, "ai-safe.terms.yaml": TERMS})
+    with pytest.raises(SecurityError) as e:
+        prepare(repo, terms_cfg())
+    lines = str(e.value).splitlines()
+    assert lines[0] == "term mapping cannot start (fail closed):"
+    assert len(lines) == 52 and lines[-1] == "  ... and 10 more"
+    assert all(line.startswith("  - ") for line in lines[1:51])

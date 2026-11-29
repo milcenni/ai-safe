@@ -108,6 +108,9 @@ def _is_private_key_file(text: str) -> bool:
     return bool(re.match(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY", head)) or head.startswith("PuTTY-User-Key-File-")
 
 
+_MAX_PREFLIGHT_ERRORS = 50
+
+
 class Sanitizer:
     def __init__(self, cfg: AISafeConfig, scanner: Scanner, salt: bytes) -> None:
         self.cfg = cfg
@@ -231,7 +234,10 @@ class Sanitizer:
         files = [rel for rel in self.candidates(scan) if self._may_be_copied(rel)]
         term_map, errors = preflight(scan.root, files, mapper, max_bytes=self.cfg.scanner.max_file_size_kb * 1024)
         if errors:
-            raise SecurityError("term mapping cannot start (fail closed):\n" + "\n".join(f"  - {e}" for e in errors))
+            lines = [f"  - {e}" for e in errors[:_MAX_PREFLIGHT_ERRORS]]
+            if len(errors) > _MAX_PREFLIGHT_ERRORS:
+                lines.append(f"  ... and {len(errors) - _MAX_PREFLIGHT_ERRORS} more")
+            raise SecurityError("term mapping cannot start (fail closed):\n" + "\n".join(lines))
         return term_map
 
     def _may_be_copied(self, rel: str) -> bool:
