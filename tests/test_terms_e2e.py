@@ -1152,3 +1152,42 @@ def test_preflight_errors_capped(make_repo):
     assert lines[0] == "term mapping cannot start (fail closed):"
     assert len(lines) == 52 and lines[-1] == "  ... and 10 more"
     assert all(line.startswith("  - ") for line in lines[1:51])
+
+
+# -- M4: known secrets altered by term mapping -------------------------------------------
+
+
+def _missed_redaction(monkeypatch):
+    import ai_safe.sanitizer as san
+    from ai_safe.redaction import RedactionOutcome
+
+    monkeypatch.setattr(san, "redact_text", lambda text, *a, **k: RedactionOutcome(text, 0, []))  # simulate a miss
+
+
+def _secret_with_term(fake) -> str:
+    return fake.password() + "9Zorblax"  # the term is mapped inside the value
+
+
+def test_known_secret_checked_before_mapping(make_repo, fake, monkeypatch):
+    pw = _secret_with_term(fake)
+    repo = make_repo({".env.example": "", "config.php": f"<?php $DB_PASSWORD = '{pw}';\n", "b.txt": "plain\n",
+                      "ai-safe.terms.yaml": TERMS})
+    _missed_redaction(monkeypatch)
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "config.php")
+    assert entry.action == "excluded" and entry.reason == "known secret value still present after redaction - fail closed"
+    assert not (p.ws / "config.php").exists() and (p.ws / "b.txt").exists()
+    assert "config.php: removed from workspace (known secret value present)" in p.result.warnings
+
+
+def test_final_sweep_matches_mapped_secret(make_repo, fake, monkeypatch):
+    from ai_safe.sanitizer import Sanitizer
+
+    pw = _secret_with_term(fake)
+    repo = make_repo({".env.example": "", "config.php": f"<?php $DB_PASSWORD = '{pw}';\n", "ai-safe.terms.yaml": TERMS})
+    _missed_redaction(monkeypatch)
+    monkeypatch.setattr(Sanitizer, "_known_secret_leak", lambda self, text, registry: False)  # skip the first check
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "config.php")
+    assert entry.action == "excluded" and entry.reason == "known secret value still present after redaction - fail closed"
+    assert not (p.ws / "config.php").exists()

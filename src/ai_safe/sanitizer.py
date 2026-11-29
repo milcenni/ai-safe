@@ -120,6 +120,7 @@ class Sanitizer:
         self._team_settings: dict | None = None
         self._term_map: TermMap | None = None
         self._warnings: list[str] = []
+        self._leak_checker: tuple[frozenset, object] | None = None
 
     def candidates(self, scan: ScanResult) -> list[str]:
         dummy = ScanResult(root=scan.root, is_git=scan.is_git)
@@ -136,6 +137,7 @@ class Sanitizer:
         ws = session.workspace_path
         self._team_settings = None  # never carry one repository's settings into another run
         self._warnings = []
+        self._leak_checker = None
         self._term_map = self._term_preflight(scan) if self.cfg.sanitization.terms.enabled else None
         mapper = self._term_map.mapper if self._term_map else None
         registry = PlaceholderRegistry(self.salt, self.cfg.sanitization.placeholders.deterministic,
@@ -334,6 +336,10 @@ class Sanitizer:
             return excluded(f"unresolved secret - fail closed ({exc})", digest)
         out_text = outcome.text
         if mapper:
+            # Mapping may alter a known secret's text (a term inside the value): check it first.
+            if self._known_secret_leak(out_text, registry):
+                self._warnings.append(f"{ws_rel}: removed from workspace (known secret value present)")
+                return excluded("known secret value still present after redaction - fail closed", digest)
             # Round-trip backstop: integration must be able to undo exactly this mapping.
             out_text, bad = mapper.apply_text_checked(out_text)
             if bad is not None:
@@ -406,19 +412,9 @@ class Sanitizer:
         """Remove any written file that still contains a known secret value
         (or, with term mapping, a mapped term)."""
         warnings = self._sweep_terms(ws, entries, registry)
-        known = [e for e in registry.entries() if len(e.secret) >= CHECK_MIN_LEN and e.propagate in (EXPAND, TOKEN)]
-        if not known:
+        leaked = self._secret_checker(registry, mapped_forms=True)
+        if leaked is None:
             return warnings
-        pattern = re.compile("|".join(re.escape(e.secret) for e in sorted(known, key=lambda e: len(e.secret), reverse=True)))
-        token_only = {e.secret for e in known if e.propagate == TOKEN}
-
-        def leaked(content: str) -> bool:
-            # Values are matched longest first; a low-entropy value counts only as a whole token.
-            for s in {e.secret for e in known}:
-                for m in re.finditer(re.escape(s), content):
-                    if s not in token_only or not is_embedded(content, m.start(), m.end()):
-                        return True
-            return False
 
         for e in entries:
             if e.action not in ("sanitized", "copied"):
@@ -427,11 +423,47 @@ class Sanitizer:
             if p.is_symlink() or not p.is_file():
                 continue
             content = p.read_bytes().decode("utf-8", "replace") if not is_binary(p.read_bytes()) else p.read_bytes().decode("latin-1")
-            if pattern.search(content) and leaked(content):
+            if leaked(content):
                 secure_remove_file(p, shred=True)
                 e.action, e.reason, e.sha256 = "excluded", "known secret value still present after redaction - fail closed", None
                 warnings.append(f"{e.ws_path or e.path}: removed from workspace (known secret value present)")
         return warnings
+
+    def _secret_checker(self, registry: PlaceholderRegistry, *, mapped_forms: bool = False):
+        """``leaked(content) -> bool`` for the known secret values, or ``None`` when there
+        are none. With ``mapped_forms`` (term mapping on), each value's mapped text counts too."""
+        known = [e for e in registry.entries() if len(e.secret) >= CHECK_MIN_LEN and e.propagate in (EXPAND, TOKEN)]
+        if not known:
+            return None
+        token_only: dict[str, bool] = {}  # value -> counts only as a whole token
+        for e in known:
+            token_only[e.secret] = token_only.get(e.secret, False) or e.propagate == TOKEN
+        if mapped_forms and self._term_map is not None:
+            for value, tok in list(token_only.items()):
+                form = self._term_map.mapper.apply_text(value)
+                if form != value and len(form) >= CHECK_MIN_LEN:
+                    token_only[form] = token_only.get(form, False) or tok
+        pattern = re.compile("|".join(re.escape(v) for v in sorted(token_only, key=len, reverse=True)))
+
+        def leaked(content: str) -> bool:
+            if not pattern.search(content):
+                return False
+            # Values are matched longest first; a low-entropy value counts only as a whole token.
+            for s, tok in token_only.items():
+                for m in re.finditer(re.escape(s), content):
+                    if not tok or not is_embedded(content, m.start(), m.end()):
+                        return True
+            return False
+
+        return leaked
+
+    def _known_secret_leak(self, text: str, registry: PlaceholderRegistry) -> bool:
+        """Known secret value in ``text`` (the checker is rebuilt when the registry's values change)."""
+        key = frozenset((e.secret, e.propagate) for e in registry.entries())
+        if self._leak_checker is None or self._leak_checker[0] != key:
+            self._leak_checker = (key, self._secret_checker(registry))
+        leaked = self._leak_checker[1]
+        return leaked is not None and leaked(text)
 
     def _sweep_terms(self, ws: Path, entries: list[ManifestEntry], registry: PlaceholderRegistry) -> list[str]:
         if self._term_map is None:
