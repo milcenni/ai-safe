@@ -346,7 +346,7 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
                                       and path not in integrated)
             if ch is None:
                 continue
-            if ch.kind == "added" and _safe(orig) and orig in ignored_in_original(repo, [orig], cfg.scanner.ignored_skip_dirs):
+            if ch.kind == "added" and _ignored_or_unknown(repo, orig, cfg.scanner.ignored_skip_dirs):
                 report.add(Severity.ERROR, "ignored-path", path,
                            "new file in a path the original repository ignores - it would be invisible to git status/diff")
                 continue
@@ -612,6 +612,16 @@ def _ignore_rule_checks(report: ReviewReport, path: str, old_text: str, new_text
                    "secrets to git add - apply manually if intended")
         return True
     return False
+
+
+def _ignored_or_unknown(repo: Path, path: str, skip_dirs: list[str]) -> bool:
+    """Like the check for added files: a path that cannot be checked counts as ignored (fail closed)."""
+    if not _safe(path):
+        return True
+    try:
+        return path in ignored_in_original(repo, [path], skip_dirs)
+    except SecurityError:
+        return True
 
 
 def has_agent_block(entry: EntryInfo | None) -> bool:
