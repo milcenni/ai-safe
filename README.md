@@ -673,14 +673,19 @@ terms:
 ```
 
 **Use a one-word replacement for a one-word term.** A replacement with spaces puts spaces into
-identifiers and paths (`start` warns). Pick replacements that appear nowhere in your project.
+identifiers and paths (`start` warns).
+
+**Choose a distinctive replacement.** `start` fails if a replacement's text already appears anywhere in the
+project, even inside a longer word (`Pro` is in `Product` and `Process`). `ProductX` or `ClientA` work
+well. Replacements must not contain each other either (`Pro` and `ProMax`).
 
 **What is mapped.** File contents, file and directory names (so namespaces and PSR-4 folders stay
 consistent), internal symlink targets, placeholder names (`ZORBLAX_API_KEY` →
 `${AI_SAFE_SECRET_PRODUCT_X_API_KEY}`), `AI_SAFE_PLACEHOLDERS.md` and `AI_SAFE_HISTORY.md`. A match needs a
 boundary at both ends: start or end of text, a non-alphanumeric character, a camelCase transition, the end
 of an acronym (`ZBXService`) or a letter/digit transition. `ZorblaxService`, `zorblax_api` and `Zorblax2`
-match; `zorblaxes` does not. Credential and infrastructure placeholders are never altered.
+match; `zorblaxes` does not. Credential and infrastructure placeholders are never altered. The way back
+needs no boundary: see Integration below.
 
 **What stays safe.**
 
@@ -688,20 +693,30 @@ match; `zorblaxes` does not. Credential and infrastructure placeholders are neve
 - Messages never print a term. They name a rule as `rule #N` (1-based), and review and verify show
   workspace paths.
 - `start` fails closed when the rules file is missing or invalid, when two rules share a term or a
-  replacement, when a replacement contains a term, when a replacement already appears in the project
-  (contents, paths or symlink targets: integration would turn it into the term), or when two paths would
-  map to one workspace path (compared case-insensitively).
+  replacement, when a replacement contains a term or another rule's replacement, when a replacement
+  already appears in the project (contents, paths or symlink targets, even of a symlink that is later
+  rejected: integration would turn it into the term), or when two paths would map to one workspace path
+  (compared case-insensitively).
+- Every mapping is checked on the way back: if turning the replacements back would not give exactly the
+  mapped terms (for example when a replacement next to other text forms a second copy of itself), the file
+  is left out of the workspace ("term mapping is not reversible here"), and for a file name, directory name
+  or symlink target `start` fails naming the rule.
 - A file that still contains a term after mapping is removed from the workspace, and `verify` reports a
   leftover term as CRITICAL `term-leftover`.
+- Known credential values are checked before mapping too, so a value with a term inside it is still
+  caught. `verify` only has fingerprints of the values and cannot recognise a value whose text mapping
+  changed; it relies on that check in `start`.
 
-**Integration.** Lines the AI did not touch keep the original text exactly. In lines the AI wrote, each
-replacement becomes the term again. A new file in a renamed directory lands in the original directory.
-Review adds:
+**Integration.** Lines the AI did not touch keep the original text exactly. In lines the AI wrote, every
+occurrence of a replacement written exactly as configured (case-sensitive) becomes the term again, also
+inside a longer word: `ProductXAPI` becomes `ZorblaxAPI` and `ProductXs` becomes `Zorblaxs`. A new file in a
+renamed directory lands in the original directory. Review adds:
 
 | Code | Severity | Meaning |
 |---|---|---|
 | `term-introduced` | WARNING | The AI wrote a real term itself (in a line or a path). It is integrated as written. |
-| `term-case-ambiguous` | WARNING | A restored term used the configured spelling because the file uses several (see limitation 2). |
+| `term-case-ambiguous` | WARNING | A restored term used the configured spelling because the file uses several (see Integration below). |
+| `term-case-guessed` | WARNING | A restored term used the file's only spelling, which differs from the configured one. Check the casing. |
 | `path-collision` | ERROR | Two workspace paths map back to one original path. Apply manually. |
 | `unsafe-target` | ERROR | A workspace path maps back to a path that is never written (sensitive, Git metadata, tooling). |
 
@@ -710,42 +725,63 @@ manually.
 
 **Known limitations.**
 
-1. Binary, encoded and split text is not mapped. An allowlisted binary that contains a term as plain text
-   is excluded; compressed or encoded content (images, archives, base64, `%5A…`) and split strings
-   (`'Zor'.'blax'`) are neither mapped nor detected.
-2. In a modified file, lines the AI writes get the term's spelling used in that file when the file uses
-   exactly one. If it uses several, the configured spelling is used and review warns
-   `term-case-ambiguous`. New files get the configured spelling. Moved or duplicated lines count as
-   AI-written.
-3. Text you type into the AI session is not protected.
-4. `case_sensitive: true` misses other casings.
-5. A multi-word term split across lines is not mapped (warning only).
-6. A line that holds both a term and an infrastructure name may raise a conflict. Apply that change
-   manually.
-7. External names (packages, database tables, API paths) change in the workspace unless listed in
-   `except`.
-8. Glued forms with no boundary (`MYZORBLAX_KEY`, `ZORBLAXSERVICE`, `zorblaxes`) are neither mapped nor
-   detected. Placeholder names are still protected: a name that would contain a term gets a fingerprint
-   name instead (`${AI_SAFE_SECRET_API_KEY_0DE7BF}`).
-9. Integration turns a replacement back only when it is written exactly as configured: `productx` or an
-   inflected `ProductXs` stays as the AI wrote it.
-10. Unusual control characters (`\x1c`–`\x1f`) or zero-width characters between the words of a multi-word
-    term are not mapped and not warned about. Line numbers in messages count `\n` only.
-11. A term that also occurs in ai-safe's own generated text (skills, the generated `.claude/settings.json`,
-    for example "Claude" or "Safe", or a term in your home or state directory path) makes `verify` fail
-    (fail closed). Choose a different term.
-12. Short terms made only of hex letters (for example "Cafe") can, very rarely, make `start` fail with
-    "could not derive safe placeholder names".
-13. `start` fails if a replacement already appears in the project, including inside an internal symlink
-    target, even for a symlink that would later be rejected.
-14. Placeholder-shaped literals that contain a term (`${AI_SAFE_SECRET_ZORBLAX_KEY}`) are removed from the
-    workspace. This check does not cover commit subjects in `AI_SAFE_HISTORY.md` or merged team settings.
-15. Paths the AI writes that contain a real term are shown as written in review output (the term came
-    from the AI).
-16. A new file in a directory that contains only excluded files gets the configured spelling for that
-    directory.
-17. Verify messages for excluded credential files show the matching exclude pattern from your config.
-    Keep terms out of exclude patterns.
+*Workspace differs from the original*
+
+- External names (packages, database tables, API paths) change in the workspace unless listed in
+  `except`, so code that uses them may behave differently there.
+- A file, directory or symlink target whose mapping could not be undone exactly is left out, or `start`
+  fails (see above).
+
+*The AI may still see a term*
+
+- Binary, encoded and split text is not mapped. An allowlisted binary that contains a term as plain text
+  is excluded; compressed or encoded content (images, archives, base64, `%5A…`) and split strings
+  (`'Zor'.'blax'`) are neither mapped nor detected.
+- Text you type into the AI session is not protected.
+- `case_sensitive: true` misses other casings.
+- A multi-word term split across lines is not mapped (warning only).
+- Glued forms with no boundary (`MYZORBLAX_KEY`, `ZORBLAXSERVICE`, `zorblaxes`) are neither mapped nor
+  detected. Placeholder names are still protected: a name that would contain a term gets a fingerprint
+  name instead (`${AI_SAFE_SECRET_API_KEY_0DE7BF}`).
+- Unusual control characters (`\x1c`–`\x1f`) or zero-width characters between the words of a multi-word
+  term are not mapped and not warned about.
+- Text kept by `except` stays visible to the AI. An `except` entry is matched within one path component, so
+  an entry that contains `/` protects file contents only, not paths.
+- `verify` and `review` report the line number of every term they find, so an AI that can run them could
+  test guesses of a term.
+
+*Integration*
+
+- In a modified file, lines the AI writes get the term's spelling used in that file when the file uses
+  exactly one (review warns `term-case-guessed` when that differs from the configured term). If it uses
+  several, the configured spelling is used and review warns `term-case-ambiguous`. New files get the
+  configured spelling. Moved or duplicated lines count as AI-written.
+- Only the replacement exactly as configured is turned back: `productx` stays as the AI wrote it, while
+  `ProductXs` becomes `Zorblaxs`.
+- A line that holds both a term and an infrastructure name may raise a conflict. Apply that change
+  manually.
+- A new file in a directory that contains only excluded files gets the configured spelling for that
+  directory.
+
+*`start` or `verify` may refuse (fail closed)*
+
+- A term that also occurs in ai-safe's own generated text (skills, the generated `.claude/settings.json`,
+  for example "Claude" or "Safe", or a term in your home or state directory path) makes `verify` fail.
+  Choose a different term.
+- Short terms made only of hex characters (for example "Cafe"), especially two-letter ones, can rarely
+  make `start` fail with "could not derive safe placeholder names".
+- Placeholder-shaped literals that contain a term (`${AI_SAFE_SECRET_ZORBLAX_KEY}`) are removed from the
+  workspace. In commit subjects in `AI_SAFE_HISTORY.md` and in merged team settings they are not removed;
+  `verify` then fails.
+
+*Output may show a term or pattern*
+
+- Paths the AI writes that contain a real term are shown as written in review output (the term came
+  from the AI).
+- Verify messages for excluded credential files show the matching exclude pattern from your config.
+  Keep terms out of exclude patterns.
+- Line numbers in `start` and `verify` messages count `\n` only (review counts lines like Python's
+  `str.splitlines`).
 
 ---
 
