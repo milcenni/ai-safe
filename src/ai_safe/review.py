@@ -711,6 +711,10 @@ def _plan_modified(report: ReviewReport, path: str, data: bytes, new_text: str |
     for i in sorted(used & ambiguous):
         report.add(Severity.WARNING, "term-case-ambiguous", path,
                    f"rule #{i + 1} restored with the configured spelling - check casing")
+    if tm is not None:
+        for i in sorted(i for i in used if i in single and single[i] != tm.rules[i].term):
+            report.add(Severity.WARNING, "term-case-guessed", path,
+                       f"rule #{i + 1} restored with the spelling used in this file - check casing")
     report.candidates.append(PlannedChange(orig, "write", mapped.text.encode("utf-8"), mode, False,
                                            orig_text, mapped.credential_lines_original, digest,
                                            source=data, source_mode=ch.new.mode if ch.new else mode,

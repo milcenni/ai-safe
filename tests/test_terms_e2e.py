@@ -1094,3 +1094,30 @@ def test_integrate_new_file_restores_every_replacement(make_repo):
     assert not res.aborted, res.reason
     # Case-sensitive: "productx" is not the replacement and is kept as the AI wrote it.
     assert (repo / "b.php").read_text() == "<?php new ZorblaxAPI(); $productxID; Zorblaxs\n"
+
+
+# -- I2: casing override is visible ------------------------------------------------
+
+
+def test_casing_from_file_is_warned(make_repo):
+    repo = make_repo({"a.php": "<?php\n$zorblax = 1;\n$x = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "a.php"
+    f.write_text(f.read_text().replace("$x = 1;", "use App\\ProductX\\Client;\nuse ProductX;"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    guessed = [i for i in rr.issues if i.code == "term-case-guessed"]
+    assert len(guessed) == 1 and guessed[0].severity is Severity.WARNING and guessed[0].path == "a.php"
+    assert guessed[0].message == "rule #1 restored with the spelling used in this file - check casing"
+    assert all("zorblax" not in i.message.lower() for i in rr.issues)
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / "a.php").read_text() == "<?php\n$zorblax = 1;\nuse App\\zorblax\\Client;\nuse zorblax;\n"
+
+
+def test_casing_matching_the_rule_is_not_warned(make_repo):
+    repo = make_repo({"a.php": "<?php\n$a = new Zorblax();\n$x = 1;\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    f = p.ws / "a.php"
+    f.write_text(f.read_text().replace("$x = 1;", "$x = new ProductX();"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert "term-case-guessed" not in _codes(rr)
