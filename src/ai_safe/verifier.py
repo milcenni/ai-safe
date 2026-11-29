@@ -160,6 +160,9 @@ def verify_workspace(
             block_ok = not agents.is_symlink() and agents.read_text(encoding="utf-8").startswith(agent_block())
         except (OSError, UnicodeDecodeError):
             block_ok = False
+        # A case variant (agents.md) in the original gets no block: nothing to warn about.
+        block_ok = block_ok or any(c.name.casefold() == AGENTS_FILE.casefold() and c.name != AGENTS_FILE
+                                   for c in ws.iterdir())
         if not block_ok:
             report.add(Severity.WARNING, "agent-rules-modified", AGENTS_FILE,
                        "ai-safe's rules block missing or modified at the top of AGENTS.md - other coding agents "

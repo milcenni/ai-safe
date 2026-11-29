@@ -52,14 +52,14 @@ from ai_safe.terms import TermMap, TermMapper, load_terms, preflight, save_term_
 from ai_safe.workspace import (
     AGENTS_FILE,
     HISTORY_SUMMARY_FILE,
-    add_agent_block,
-    has_agent_markers,
     PLACEHOLDERS_FILE,
     CLAUDE_SETTINGS,
     Session,
+    add_agent_block,
     claude_settings,
     claude_settings_text,
     generated_paths,
+    has_agent_markers,
     install_claude_integration,
     merge_claude_settings,
     take_snapshot,
@@ -77,11 +77,14 @@ class ManifestEntry:
     original_digest: str | None = None  # keyed HMAC of the original bytes
     mode: int | None = None
     ws_path: str | None = None  # term mapping: workspace path, only when it differs from ``path``
+    agent_block: bool = False  # ai-safe put its rules block on top of this AGENTS.md
 
     def public(self) -> dict:
         d = asdict(self)
         if d["ws_path"] is None:
             del d["ws_path"]  # unchanged manifest when term mapping is off
+        if not d["agent_block"]:
+            del d["agent_block"]
         return d
 
 
@@ -200,7 +203,7 @@ class Sanitizer:
             text = add_agent_block("")
             write_private_file(ws / AGENTS_FILE, text, mode=0o644)
             entries.append(ManifestEntry(AGENTS_FILE, "generated", "ai-safe agent rules for other coding agents",
-                                         sha256=sha256_bytes(text.encode())))
+                                         sha256=sha256_bytes(text.encode()), agent_block=True))
 
         cmap = CredentialMap.from_registry(registry)
         placeholders_doc = _placeholders_doc(cmap, scan.engines)
@@ -358,11 +361,13 @@ class Sanitizer:
                 return excluded("term mapping is not reversible here - fail closed", digest)
             self._warnings += [f"{ws_rel}:{line}: rule #{n} spans lines - not mapped"
                                for line, n in mapper.split_line_warnings(out_text)]
+        block = False
         if rel == AGENTS_FILE and self.cfg.workspace.generate_agent_rules:
             if has_agent_markers(out_text):
                 self._warnings.append(f"{AGENTS_FILE}: already contains ai-safe markers - agent rules block not added")
             else:
                 out_text = add_agent_block(out_text)  # after mapping: the block is ai-safe's own text
+                block = True
         if is_settings:
             # Never written here: install_claude_integration writes the merged file.
             try:
@@ -377,7 +382,8 @@ class Sanitizer:
         out = out_text.encode("utf-8")
         self._write(dst, out, mode)
         action = "sanitized" if outcome.replacements else "copied"
-        return ManifestEntry(rel, action, None, outcome.replacements, outcome.placeholders, sha256_bytes(out), digest, mode)
+        return ManifestEntry(rel, action, None, outcome.replacements, outcome.placeholders, sha256_bytes(out), digest, mode,
+                             agent_block=block)
 
     @staticmethod
     def _write(dst: Path, data: bytes, mode: int) -> None:

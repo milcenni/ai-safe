@@ -62,7 +62,9 @@ def pending_changes(session: Session) -> list[FileChange]:
     ws = session.workspace_path
     if session.integrated_tree_hash and tree_hash(ws) == session.integrated_tree_hash:
         return []
-    return [c for c in workspace_changes(session) if not is_tool_metadata(c.path) and not agents_block_only(c)]
+    manifest = {e.get("ws_path") or e["path"]: e for e in session.load_manifest().get("files", [])}
+    return [c for c in workspace_changes(session)
+            if not is_tool_metadata(c.path) and not agents_block_only(c, manifest.get(c.path) or {})]
 
 
 def _check_workspace(session: Session, store: SessionStore) -> Path:

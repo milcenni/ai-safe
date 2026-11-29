@@ -41,6 +41,13 @@ from the block alone when the original has none.
   `AGENTS.md` in the original unless the AI added content to it.
 - Broken markers: `agent-block-missing` ERROR for `AGENTS.md` only (fail closed).
 - A team `AGENTS.md` that already contains the markers gets no block (warning).
+- Stripping is decided by the manifest (`agent_block`), not by the file's content.
+- A copy of the markers in any other file (rename, copy, paste) is an `agent-block-copied` ERROR.
+- A generated `AGENTS.md` that was integrated since is reviewed as a normal file.
+- An editor that rewrites the whole file to CRLF breaks the markers: `agent-block-missing` (apply manually).
+- A case variant (`agents.md`) in the original gets no block, and verify does not warn about it.
+- With term mapping on, a term that is also a word in the rules template makes the final sweep drop the
+  team `AGENTS.md` from the workspace (fail closed), as for the skills and the rules file.
 - When the project has no `CLAUDE.md`, Claude Code also reads `AGENTS.md`, so the rules appear twice (a few hundred
   extra tokens).
 

@@ -63,7 +63,9 @@ from ai_safe.security import (
 )
 from ai_safe.terms import TermMap, TermMapper, load_term_map
 from ai_safe.verifier import known_secret_hits
-from ai_safe.workspace import AGENT_BLOCK_BEGIN, AGENTS_FILE, Session, SessionStore, agent_block, generated_paths, strip_agent_block
+from ai_safe.workspace import (
+    AGENT_BLOCK_BEGIN, AGENTS_FILE, Session, SessionStore, agent_block, generated_paths, has_agent_markers, strip_agent_block,
+)
 
 _ASSIGN_PLACEHOLDER = re.compile(r"(?P<key>[A-Za-z_][A-Za-z0-9_.\-]*)[\"']?\s*(?::=|=>|=|:)\s*[\"'`]?\$\{(?P<name>AI_SAFE_SECRET_[A-Z0-9_]+)\}")
 _ASSIGN_LITERAL = r"{key}[\"']?\s*(?::=|=>|=|:)\s*(?P<q>[\"'`])(?P<value>[^\"'`\n]+)(?P=q)"
@@ -337,10 +339,16 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
                 report.add(Severity.WARNING, "term-introduced", path, f"AI wrote the original text of rule #{rule} in the path")
 
         full_agents: bytes | None = None
-        if path == AGENTS_FILE and has_agent_block(ch.old):
+        agents_entry = manifest_files.get(path) or {}
+        if path == AGENTS_FILE and agents_entry.get("agent_block") and has_agent_block(ch.old):
             full_agents = ch.new.data if ch.new else None
-            ch = _strip_agents_change(report, ch, manifest_files.get(path) or {})
+            ch = _strip_agents_change(report, ch, agents_entry, generated=agents_entry.get("action") == "generated"
+                                      and path not in integrated)
             if ch is None:
+                continue
+            if ch.kind == "added" and _safe(orig) and orig in ignored_in_original(repo, [orig], cfg.scanner.ignored_skip_dirs):
+                report.add(Severity.ERROR, "ignored-path", path,
+                           "new file in a path the original repository ignores - it would be invisible to git status/diff")
                 continue
 
         if ch.kind == "deleted":
@@ -365,6 +373,13 @@ def review_session(session: Session, cfg: AISafeConfig, scanner: Scanner, *, exc
         else:
             new_text = new_bytes.decode("utf-8")
             text_for_scan = new_text
+        if new_text is not None and has_agent_markers(new_text):
+            old_raw = ch.old.data.decode("utf-8", "replace") if ch.old and ch.old.data is not None else ""
+            if not has_agent_markers(old_raw):
+                report.add(Severity.ERROR, "agent-block-copied", path,
+                           "file contains ai-safe's AGENTS.md rules markers - ai-safe's block must never reach "
+                           "the original; remove it, or apply the change manually")
+                continue
         if ch.new.mode & 0o111 and (ch.old is None or not ch.old.mode & 0o111):
             report.add(Severity.WARNING, "executable", path, "new executable file - review before running anything")
 
@@ -610,10 +625,11 @@ def _team_entry(entry: EntryInfo, text: str) -> EntryInfo:
     return replace(entry, data=data, sha256=sha256_bytes(data), size=len(data))
 
 
-def agents_block_only(ch: FileChange) -> bool:
+def agents_block_only(ch: FileChange, entry: dict) -> bool:
     """An AGENTS.md change that touches only ai-safe's block (or deletes a block-only file):
-    nothing of it is ever integrated, so it is not pending work either."""
-    if ch.path != AGENTS_FILE or not has_agent_block(ch.old):
+    nothing of it is ever integrated, so it is not pending work either. Only for a file
+    ai-safe put its block on (``entry`` is its manifest entry)."""
+    if ch.path != AGENTS_FILE or not entry.get("agent_block") or not has_agent_block(ch.old):
         return False
     old_team = strip_agent_block(ch.old.data.decode("utf-8", "replace"))
     if ch.kind == "deleted":
@@ -624,12 +640,12 @@ def agents_block_only(ch: FileChange) -> bool:
     return new_team is not None and new_team == old_team
 
 
-def _strip_agents_change(report: ReviewReport, ch: FileChange, entry: dict) -> FileChange | None:
-    """Review AGENTS.md without ai-safe's block: only the team part can reach the original."""
+def _strip_agents_change(report: ReviewReport, ch: FileChange, entry: dict, *, generated: bool) -> FileChange | None:
+    """Review AGENTS.md without ai-safe's block: only the team part can reach the original.
+    ``generated``: the original has no AGENTS.md (and none was integrated since)."""
     old_team = strip_agent_block(ch.old.data.decode("utf-8", "replace"))
     if old_team is None:
         return ch
-    generated = entry.get("action") == "generated"  # the original has no AGENTS.md
     if ch.kind == "deleted":
         if generated:
             report.skipped.append(f"{ch.path} (ai-safe generated AGENTS.md - not integrated)")

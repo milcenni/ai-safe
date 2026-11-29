@@ -402,7 +402,8 @@ secret values.
   integrated; a change to the block alone is never integrated and does not count as pending work, and a
   generated `AGENTS.md` that the AI left as it was never creates a file in the original. If the AI breaks
   the markers, `AGENTS.md` is not integrated (`agent-block-missing`, ERROR; other files still can be). A team
-  `AGENTS.md` that already contains the markers gets no block (warning at start).
+  `AGENTS.md` that already contains the markers gets no block (warning at start). A copy of the block in
+  any other file (for example after the AI renamed `AGENTS.md`) is blocked (`agent-block-copied`, ERROR).
 - `verify` warns (`agent-rules-modified`) when the rules file or the `AGENTS.md` block is missing or
   modified. Turn both off with `workspace.generate_agent_rules: false`.
 - `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`: reusable skills.

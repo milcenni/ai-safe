@@ -260,3 +260,69 @@ def test_verify_warns_when_agents_block_removed(make_repo):
     (p.ws / AGENTS_FILE).write_text(TEAM_AGENTS)
     vr = verify_workspace(p.ws, p.cfg, p.scanner)
     assert any(i.code == "agent-rules-modified" and i.path == AGENTS_FILE for i in vr.issues)
+
+
+# --- review follow-ups: copies/renames, recorded block, integrated generated file ----------
+
+def test_block_copied_into_another_file_is_blocked(make_repo):
+    repo = _repo(make_repo, {AGENTS_FILE: TEAM_AGENTS})
+    p = prepare(repo)
+    full = (p.ws / AGENTS_FILE).read_text()
+    (p.ws / "docs").mkdir()
+    (p.ws / "docs/AGENTS.md").write_text(full)
+    (p.ws / AGENTS_FILE).unlink()
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert any(i.code == "agent-block-copied" and i.path == "docs/AGENTS.md" and i.severity is Severity.ERROR
+               for i in rr.issues)
+    assert "docs/AGENTS.md" not in {c.path for c in rr.candidates}
+
+
+def test_block_pasted_into_readme_is_blocked(make_repo):
+    p = prepare(_repo(make_repo, {"README.md": "# demo\n"}))
+    (p.ws / "README.md").write_text("# demo\n" + agent_block())
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert any(i.code == "agent-block-copied" and i.path == "README.md" for i in rr.issues)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_team_markers_are_never_treated_as_ai_safe_block(make_repo, enabled):
+    text = f"{AGENT_BLOCK_BEGIN}\nteam copy\n{AGENT_BLOCK_END}\n\nrest\n"
+    cfg = builtin_config()
+    cfg.workspace.generate_agent_rules = enabled
+    repo = _repo(make_repo, {AGENTS_FILE: text})
+    p = prepare(repo, cfg)
+    (p.ws / AGENTS_FILE).write_text(text.replace("team copy", "team copy edited"))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert AGENTS_FILE in {c.path for c in rr.candidates}, rr.public()
+    assert pending_changes(p.session) != []
+
+
+def test_integrated_generated_agents_md_can_be_edited_and_deleted(make_repo):
+    repo = _repo(make_repo)
+    p = prepare(repo)
+    f = p.ws / AGENTS_FILE
+    f.write_text(f.read_text() + "# agents\nrun make test\n")
+    assert not integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo).aborted
+    f.write_text(f.read_text() + "run make lint\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    assert (repo / AGENTS_FILE).read_text() == "# agents\nrun make test\nrun make lint\n"
+    p.cfg.integration.allow_deletions = True
+    f.unlink()
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert [(c.path, c.kind) for c in rr.plan] == [(AGENTS_FILE, "delete")], rr.public()
+
+
+def test_generated_agents_md_respects_ignored_path(make_repo):
+    repo = _repo(make_repo, {".gitignore": "AGENTS.md\n"})
+    p = prepare(repo)
+    f = p.ws / AGENTS_FILE
+    f.write_text(f.read_text() + "# agents\n")
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert any(i.code == "ignored-path" and i.path == AGENTS_FILE for i in rr.issues), rr.public()
+
+
+def test_verify_quiet_for_case_variant_agents_md(make_repo):
+    p = prepare(_repo(make_repo, {"agents.md": TEAM_AGENTS}))
+    assert not (p.ws / AGENTS_FILE).exists() or (p.ws / "agents.md").exists()
+    assert not any(i.code == "agent-rules-modified" and i.path == AGENTS_FILE for i in p.verification.issues)
