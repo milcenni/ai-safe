@@ -603,3 +603,26 @@ def test_apply_text_checked_reports_irreversible_mapping():
 def test_mapper_rejects_duplicate_replacements():
     with pytest.raises(ValueError, match="rule #2"):
         TermMapper([TermRule(term="Acme", replacement="Pro"), TermRule(term="Zorb", replacement="pro")])
+
+
+# --- M7: every str.splitlines breaker is a line break ---------------------------
+
+_BREAKERS = ["\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "]
+
+
+@pytest.mark.parametrize("brk", _BREAKERS)
+def test_line_breakers_rejected_in_rules(brk):
+    assert len(("a" + brk + "b").splitlines()) == 2
+    with pytest.raises(ValueError, match="rule #1: term must not contain a line break"):
+        TermsFile.model_validate({"terms": [{"term": "Zor" + brk + "blax", "replacement": "PX"}]})
+    with pytest.raises(ValueError, match="rule #1: replacement must not contain a line break"):
+        TermsFile.model_validate({"terms": [{"term": "Zorblax", "replacement": "P" + brk + "X"}]})
+    with pytest.raises(ValueError, match="rule #1: invalid except entry"):
+        TermsFile.model_validate({"terms": [{"term": "Zorblax", "replacement": "PX", "except": ["a" + brk + "Zorblax"]}]})
+
+
+def test_line_breakers_list_is_complete():
+    from ai_safe.terms import _NEWLINES
+
+    breakers = {chr(c) for c in range(0x110000) if len(("a" + chr(c) + "b").splitlines()) == 2} - {"\r\n"}
+    assert breakers == set(_NEWLINES) == set(_BREAKERS)

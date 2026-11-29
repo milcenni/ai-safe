@@ -33,7 +33,8 @@ from ai_safe.security import ANY_PLACEHOLDER_RE, SecurityError, is_binary, write
 TERMS_FILENAME = "ai-safe.terms.yaml"
 
 _PLACEHOLDER_START = "${"
-_NEWLINES = ("\n", "\r")
+# Every character ``str.splitlines`` breaks on (review numbers lines that way).
+_NEWLINES = ("\n", "\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
 _FORBIDDEN_IN_REPLACEMENT = ("/", "\\", "\x00")
 
 
