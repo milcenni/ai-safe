@@ -1121,3 +1121,20 @@ def test_casing_matching_the_rule_is_not_warned(make_repo):
     f.write_text(f.read_text().replace("$x = 1;", "$x = new ProductX();"))
     rr = review_session(p.session, p.cfg, p.scanner)
     assert "term-case-guessed" not in _codes(rr)
+
+
+# -- I3: path lookups are O(depth) ---------------------------------------------------
+
+
+def test_term_map_lookup_scales():
+    import time
+
+    dirs = {f"src/m{i}/Zorblax": f"src/m{i}/ProductX" for i in range(1000)}
+    tm = TermMap(rules(), {}, dirs)
+    originals = [f"src/m{i % 1000}/Zorblax/f{i}.php" for i in range(20_000)]
+    workspace = [f"src/m{i % 1000}/ProductX/f{i}.php" for i in range(20_000)]
+    start = time.perf_counter()
+    assert [tm.to_workspace(p) for p in originals] == workspace
+    assert [tm.to_original(p) for p in workspace] == originals
+    # Generous bound (a linear scan over all mapped directories takes far longer).
+    assert time.perf_counter() - start < 2.0

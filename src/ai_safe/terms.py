@@ -531,32 +531,20 @@ class TermMap:
     def _ws_dirs(self) -> dict[str, str]:
         return {v: k for k, v in self.dirs.items()}
 
-    @staticmethod
-    def _via_dirs(path: str, dirs: dict[str, str]) -> tuple[str, str] | None:
-        """``(mapped dir, rest)`` for the longest ``dirs`` key prefixing ``path``."""
-        best = None
-        for src in dirs:
-            if path.startswith(src + "/") and (best is None or len(src) > len(best)):
-                best = src
-        if best is None:
-            return None
-        return dirs[best], path[len(best) + 1:]
-
     def to_original(self, ws_path: str) -> str:
         if ws_path in self._ws_to_orig:
             return self._ws_to_orig[ws_path]
-        hit = self._via_dirs(ws_path, self._ws_dirs)
-        if hit is not None:
-            return f"{hit[0]}/{self.mapper.reverse_path(hit[1])}"
+        # The longest mapped directory prefixing the path, looked up per prefix: O(depth).
+        parts = ws_path.split("/")
+        for i in range(len(parts) - 1, 0, -1):
+            orig_dir = self._ws_dirs.get("/".join(parts[:i]))
+            if orig_dir is not None:
+                return f"{orig_dir}/{self.mapper.reverse_path('/'.join(parts[i:]))}"
         return self.mapper.reverse_path(ws_path)
 
     def to_workspace(self, orig_path: str) -> str:
-        if orig_path in self.paths:
-            return self.paths[orig_path]
-        hit = self._via_dirs(orig_path, self.dirs)
-        if hit is not None:
-            return f"{hit[0]}/{self.mapper.apply_path(hit[1])}"
-        return self.mapper.apply_path(orig_path)
+        # ``dirs`` holds ``apply_path`` of each directory, and mapping is per component.
+        return self.paths.get(orig_path) or self.mapper.apply_path(orig_path)
 
 
 def save_term_map(state_dir: Path, tm: TermMap) -> None:
