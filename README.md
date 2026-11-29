@@ -391,6 +391,13 @@ secret values.
   guess or recover credentials; never read parent directories or anything outside the workspace; use
   environment variables; never hardcode credentials; never touch `.env`; run `ai-safe verify` and
   `ai-safe review` after implementing; report missing configuration as a placeholder requirement.
+- `.claude/rules/ai-safe.md`: a short rules file (about 20 lines) that Claude Code loads at the start of
+  every session, unlike a skill, which loads only when the agent invokes it. It holds the credential
+  exposure rule (stop, report type and location only, recommend rotation, wait for your decision), a
+  pointer to the `ai-safe` skill and the workspace boundaries. Your team's `CLAUDE.md` and `AGENTS.md` are
+  copied unchanged and keep loading. AI changes to this file are never integrated, and `verify` warns
+  (`agent-rules-modified`) when it is missing or modified. Turn it off with
+  `workspace.generate_agent_rules: false`.
 - `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`: reusable skills.
   Each documents purpose, execution boundaries, expected inputs, outputs and failure conditions.
 - `.claude/settings.json`: `permissions.deny` rules for `.env*`, the marker, the ai-safe state directory,

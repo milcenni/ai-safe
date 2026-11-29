@@ -96,7 +96,8 @@ nothing is installed system-wide.
 - **Never weaken ai-safe's configuration** (`fail_closed`, `require_approval`, exclusions, …) to make
   something pass.
 - **Inside an ai-safe workspace** (a directory with `.ai-safe-workspace.json`), follow
-  `.claude/skills/ai-safe/SKILL.md`.
+  `.claude/skills/ai-safe/SKILL.md`. The workspace's `.claude/rules/ai-safe.md` repeats the credential
+  exposure rule and loads at every session start.
 
 ## 4. Developing this repository
 

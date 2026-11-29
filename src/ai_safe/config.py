@@ -262,6 +262,8 @@ class WorkspaceConfig(_Strict):
     state_dir: str | None = None
     generate_claude_settings: bool = True
     install_skills: bool = True
+    # .claude/rules/ai-safe.md: the credential rule, loaded at every AI session start.
+    generate_agent_rules: bool = True
 
     @field_validator("isolated", "verify_before_ai_access")
     @classmethod

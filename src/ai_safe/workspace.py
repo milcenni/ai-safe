@@ -64,10 +64,12 @@ SKILL_NAMES = (
 HISTORY_SUMMARY_FILE = "AI_SAFE_HISTORY.md"
 PLACEHOLDERS_FILE = "AI_SAFE_PLACEHOLDERS.md"
 CLAUDE_SETTINGS = ".claude/settings.json"
+# Loaded by Claude Code at every session start (no `paths` frontmatter), unlike a skill.
+AGENT_RULES_FILE = ".claude/rules/ai-safe.md"
 
 
 def generated_paths() -> set[str]:
-    paths = {MARKER_FILE, CLAUDE_SETTINGS, HISTORY_SUMMARY_FILE, PLACEHOLDERS_FILE}
+    paths = {MARKER_FILE, CLAUDE_SETTINGS, HISTORY_SUMMARY_FILE, PLACEHOLDERS_FILE, AGENT_RULES_FILE}
     paths |= {f".claude/skills/{n}/SKILL.md" for n in SKILL_NAMES}
     return paths
 
@@ -318,6 +320,11 @@ def skill_template(name: str) -> str:
     return (resources.files("ai_safe") / "skill_templates" / name / "SKILL.md").read_text(encoding="utf-8")
 
 
+def agent_rules_template() -> str:
+    """The always-loaded workspace rules (credential exposure rule, pointer to the skill)."""
+    return (resources.files("ai_safe") / "data" / "agent-rules.md").read_text(encoding="utf-8")
+
+
 def install_skills(dest_root: Path) -> list[Path]:
     """Write all skills to ``<dest_root>/.claude/skills/<name>/SKILL.md``."""
     written = []
@@ -420,6 +427,10 @@ def install_claude_integration(ws: Path, state_root_path: Path, cfg: AISafeConfi
                                team_settings: dict | None = None) -> None:
     if cfg.workspace.install_skills:
         install_skills(ws)
+    if cfg.workspace.generate_agent_rules:
+        p = Path(ws) / AGENT_RULES_FILE
+        p.parent.mkdir(parents=True, exist_ok=True)
+        write_private_file(p, agent_rules_template(), mode=0o644)
     if cfg.workspace.generate_claude_settings:
         p = Path(ws) / CLAUDE_SETTINGS
         p.parent.mkdir(parents=True, exist_ok=True)
