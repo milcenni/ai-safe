@@ -328,7 +328,11 @@ class Sanitizer:
             return excluded(f"unresolved secret - fail closed ({exc})", digest)
         out_text = outcome.text
         if mapper:
-            out_text = mapper.apply_text(out_text)
+            # Round-trip backstop: integration must be able to undo exactly this mapping.
+            out_text, bad = mapper.apply_text_checked(out_text)
+            if bad is not None:
+                self._warnings.append(f"{ws_rel}: removed from workspace (term mapping not reversible, rule #{bad})")
+                return excluded("term mapping is not reversible here - fail closed", digest)
             self._warnings += [f"{ws_rel}:{line}: rule #{n} spans lines - not mapped"
                                for line, n in mapper.split_line_warnings(out_text)]
         if is_settings:

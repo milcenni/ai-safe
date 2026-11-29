@@ -80,6 +80,18 @@ def _rule_errors(n: int, rule: TermRule) -> list[str]:
     return errors
 
 
+def _overlap_errors(replacements: list[str]) -> list[str]:
+    """A replacement containing another (case-folded) would be reversed into the wrong
+    term: with ``Acme -> Pro`` and ``Zorb -> ProMax``, ``AcmeMax`` maps to ``ProMax``."""
+    errors: list[str] = []
+    folded = [r.casefold() for r in replacements]
+    for n, repl in enumerate(folded, start=1):
+        for m, other in enumerate(folded, start=1):
+            if m != n and other and other != repl and other in repl:
+                errors.append(f"rule #{n}: replacement overlaps the replacement of rule #{m}")
+    return errors
+
+
 class TermsFile(_Strict):
     version: Literal[1] = 1
     terms: list[TermRule]
@@ -109,6 +121,7 @@ class TermsFile(_Strict):
             for m, other in enumerate(self.terms, start=1):
                 if m != n and other.term and other.term.casefold() in repl:
                     errors.append(f"rule #{n}: replacement contains the term of rule #{m}")
+        errors.extend(_overlap_errors([r.replacement for r in self.terms]))
 
         if errors:
             raise ValueError("\n".join(errors))
@@ -275,12 +288,14 @@ def _line_no(newlines: list[int], pos: int) -> int:
 
 
 class TermMapper:
-    """Boundary-aware forward (term -> replacement) and reverse matcher.
+    """Boundary-aware forward (term -> replacement) and plain-substring reverse
+    (replacement -> term) matcher.
 
     Text matched by ``ANY_PLACEHOLDER_RE`` or ``PSEUDONYM_RE`` is never
     touched. A rule's ``except`` entries (exact, case-sensitive literals)
     protect that rule's forward matches only. Overlaps resolve to the longer
-    match, then the earlier one.
+    match, then the earlier one. Replacements must not contain each other, and
+    ``apply_text_checked`` tells when the reverse would not undo a mapping.
     """
 
     def __init__(self, rules: list[TermRule]) -> None:
@@ -294,9 +309,14 @@ class TermMapper:
         self._forward = [
             _word_pattern(r.term.split(), _HSPACE_GAP, r.case_sensitive) for r in self.rules
         ]
-        self._reverse = [
-            _word_pattern(r.replacement.split(), _HSPACE_GAP, True) for r in self.rules
-        ]
+        # The reverse must never pick the wrong rule (``TermsFile`` reports these too).
+        seen: dict[str, int] = {}
+        for n, r in enumerate(self.rules, start=1):
+            if (m := seen.setdefault(r.replacement.casefold(), n)) != n:
+                raise ValueError(f"rule #{n}: replacement duplicates the replacement of rule #{m}")
+        overlaps = _overlap_errors([r.replacement for r in self.rules])
+        if overlaps:
+            raise ValueError(overlaps[0])
         self._split = [
             (i, _word_pattern(words, _ANY_SPACE_GAP, r.case_sensitive))
             for i, r in enumerate(self.rules)
@@ -364,16 +384,54 @@ class TermMapper:
     def apply_text(self, text: str) -> str:
         return self._replace(text, self.find(text), [r.replacement for r in self.rules])
 
+    def apply_text_checked(self, text: str) -> tuple[str, int | None]:
+        """``(mapped text, None)``, or ``(mapped text, rule_no)`` (1-based) when the
+        reverse would not find exactly the replacements written here (round-trip
+        backstop: such text must not reach the workspace - fail closed)."""
+        matches = self.find(text)
+        mapped = self._replace(text, matches, [r.replacement for r in self.rules])
+        written: list[TermMatch] = []
+        shift = 0
+        for m in matches:
+            start = m.start + shift
+            end = start + len(self.rules[m.rule].replacement)
+            written.append(TermMatch(start, end, m.rule))
+            shift = end - m.end
+        found = self.find_reverse(mapped)
+        if found == written:
+            return mapped, None
+        for a, b in zip(written + [None] * len(found), found + [None] * len(written)):
+            if a != b:
+                return mapped, (a or b).rule + 1
+        return mapped, None  # unreachable: the lists differ
+
     def apply_key(self, key: str) -> str:
         return _WHITESPACE_RUN_RE.sub("_", self.apply_text(key))
 
     def apply_path(self, rel: str) -> str:
         return "/".join(self.apply_text(part) for part in rel.split("/"))
 
+    def irreversible_path_rule(self, rel: str) -> int | None:
+        """1-based number of the first rule whose mapping of a component of ``rel``
+        the reverse would not undo exactly, or ``None`` (see ``apply_text_checked``)."""
+        for part in rel.split("/"):
+            bad = self.apply_text_checked(part)[1]
+            if bad is not None:
+                return bad
+        return None
+
     # -- reverse ----------------------------------------------------------
 
     def find_reverse(self, text: str) -> list[TermMatch]:
-        return self._resolve(text, self._candidates(text, list(enumerate(self._reverse))), False)
+        """Every case-sensitive occurrence of a replacement, as a plain substring (no
+        boundary check: forward boundaries are evaluated on the term's characters, so a
+        boundary test on the replacement's would miss ``ProductXAPI`` or ``getwidgetData``).
+        Longest replacement first; placeholder and pseudonym spans are skipped. Preflight
+        refuses to start when a replacement already occurs in the project, so every
+        occurrence in the workspace comes from mapping or from the AI."""
+        cands = [TermMatch(s, e, i) for i, r in enumerate(self.rules)
+                 for s, e in _literal_spans(text, (r.replacement,))]
+        return self._resolve(text, cands, False)
 
     def reverse_text(self, text: str, casings: Mapping[int, str] | None = None) -> str:
         """Replacements back to terms. ``casings`` (0-based rule index -> spelling)
@@ -598,8 +656,14 @@ def preflight(root: Path, files: list[str], mapper: TermMapper, *,
         ws = ws_of[rel]
         for rule in sorted({m.rule + 1 for m in mapper.find_reverse(rel)}):
             errors.append(f"{ws}: replacement of rule #{rule} already exists in the project (path)")
+        bad = mapper.irreversible_path_rule(rel)
+        if bad is not None:
+            errors.append(f"{ws}: mapping of rule #{bad} is not reversible here - fail closed (path)")
         target = _link_target(Path(root) / rel)
         if target is not None:
+            bad = mapper.irreversible_path_rule(target)
+            if bad is not None:
+                errors.append(f"{ws}: mapping of rule #{bad} is not reversible here - fail closed (symlink target)")
             for rule in sorted({m.rule + 1 for m in mapper.find_reverse(target)}):
                 errors.append(f"{ws}: replacement of rule #{rule} already exists in the project (symlink target)")
         text = _read_text(Path(root) / rel, max_bytes)

@@ -179,6 +179,7 @@ def test_binary_with_placeholder_shaped_term_excluded(make_repo):
 def test_final_sweep_removes_file_with_leftover_term(make_repo, monkeypatch):
     repo = make_repo({"a.txt": "Zorblax\n", "b.txt": "plain\n", "ai-safe.terms.yaml": TERMS})
     monkeypatch.setattr(TermMapper, "apply_text", lambda self, text: text)  # simulate a mapping miss
+    monkeypatch.setattr(TermMapper, "apply_text_checked", lambda self, text: (text, None))
     p = prepare(repo, terms_cfg())
     entry = next(e for e in p.result.entries if e.path == "a.txt")
     assert entry.action == "excluded" and entry.reason == "mapped term still present - fail closed"
@@ -191,6 +192,7 @@ def test_final_sweep_runs_without_any_credentials(make_repo, monkeypatch):
     # The secret sweep returns early when nothing was registered; the term sweep must not.
     repo = make_repo({"Zorblax.txt": "Zorblax\n", "ai-safe.terms.yaml": TERMS})
     monkeypatch.setattr(TermMapper, "apply_text", lambda self, text: text)
+    monkeypatch.setattr(TermMapper, "apply_text_checked", lambda self, text: (text, None))
     p = prepare(repo, terms_cfg())
     assert not any(p.ws.rglob("*.txt"))
 
@@ -987,3 +989,108 @@ def test_existing_unmapped_case_variants_do_not_collide(make_repo):
     res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
     assert not res.aborted, res.reason
     assert (repo / "README").read_text() == "a2\n" and (repo / "readme").read_text() == "b2\n"
+
+
+# -- final review: reverse undoes every forward replacement (C1) -----------------
+
+
+def _terms_yaml(*rules: tuple[str, str]) -> str:
+    return "terms:\n" + "".join(f"  - term: '{t}'\n    replacement: '{r}'\n" for t, r in rules)
+
+
+def test_preflight_path_component_not_reversible_fails(tmp_path):
+    # "aZorb" -> "aaa": the reverse would find "aa" at 0, not where it was written.
+    m = TermMapper([TermRule(term="Zorb", replacement="aa")])
+    write(tmp_path, {"x/aZorb.txt": "x\n"})
+    _, errors = preflight(tmp_path, ["x/aZorb.txt"], m)
+    assert errors == ["x/aaa.txt: mapping of rule #1 is not reversible here - fail closed (path)"]
+
+
+def test_preflight_symlink_target_not_reversible_fails(tmp_path):
+    import os
+
+    m = TermMapper([TermRule(term="Zorb", replacement="aa")])
+    write(tmp_path, {"b.txt": "x\n"})
+    os.symlink("dir/aZorb.txt", tmp_path / "link")
+    _, errors = preflight(tmp_path, ["b.txt", "link"], m)
+    assert errors == ["link: mapping of rule #1 is not reversible here - fail closed (symlink target)"]
+
+
+def test_start_fails_on_irreversible_path(make_repo):
+    repo = make_repo({"aZorb.txt": "x\n", "ai-safe.terms.yaml": _terms_yaml(("Zorb", "aa"))})
+    with pytest.raises(SecurityError, match=r"rule #1 is not reversible") as e:
+        prepare(repo, terms_cfg())
+    assert "zorb" not in str(e.value).lower()
+
+
+@pytest.mark.parametrize("content", ["one aZorb\n", "host h-Zorblax123\n"])
+def test_irreversible_contents_excluded(make_repo, content):
+    # Second case: the replacement turns the text into a pseudonym, which the reverse skips.
+    repo = make_repo({"a.txt": content, "b.txt": "plain\n",
+                      "ai-safe.terms.yaml": _terms_yaml(("Zorb", "aa"), ("Zorblax", "abc"))})
+    p = prepare(repo, terms_cfg())
+    entry = next(e for e in p.result.entries if e.path == "a.txt")
+    assert entry.action == "excluded"
+    assert entry.reason == "term mapping is not reversible here - fail closed"
+    assert not (p.ws / "a.txt").exists() and (p.ws / "b.txt").exists()
+    assert any(w.startswith("a.txt: removed from workspace (term mapping not reversible, rule #") for w in p.result.warnings)
+    assert all("zorb" not in w.lower() for w in p.result.warnings)
+
+
+def test_overlapping_replacements_fail_start(make_repo):
+    repo = make_repo({"a.txt": "x\n", "ai-safe.terms.yaml": _terms_yaml(("Acme", "Pro"), ("Zorb", "ProMax"))})
+    with pytest.raises(SecurityError, match="rule #2: replacement overlaps the replacement of rule #1") as e:
+        prepare(repo, terms_cfg())
+    assert "acme" not in str(e.value).lower() and "zorb" not in str(e.value).lower()
+
+
+def _integrate_line(make_repo, rules_yaml: str, original: str, old: str, new: str):
+    repo = make_repo({"a.php": original, "ai-safe.terms.yaml": rules_yaml})
+    p = prepare(repo, terms_cfg())
+    assert p.verification.passed
+    f = p.ws / "a.php"
+    f.write_text(f.read_text().replace(old, new))
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert rr.passed, [(i.code, i.message) for i in rr.issues]
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    return p, rr, (repo / "a.php").read_text()
+
+
+def test_integrate_restores_compound_identifiers(make_repo):
+    original = "<?php\n$a = new ZorblaxAPI(ZorblaxDB::x(), ZorblaxV2::y());\n$zorblaxID = getZorblaxURL();\n$x = 1;\n"
+    p, _, text = _integrate_line(make_repo, TERMS, original, "$x = 1;",
+                                 "$x = new ProductXAPI(ProductXs, ProductXV2);")
+    ws_text = (p.ws / "a.php").read_text()
+    assert "ProductXAPI" in ws_text and "$productxID" not in ws_text and "zorblax" not in ws_text.lower()
+    assert text == original.replace("$x = 1;", "$x = new ZorblaxAPI(Zorblaxs, ZorblaxV2);")
+    assert "ProductX" not in text
+
+
+def test_integrate_restores_lowercase_replacement(make_repo):
+    original = "<?php\n$d = getCrmData();\n$x = 1;\n"
+    p, _, text = _integrate_line(make_repo, _terms_yaml(("crm", "widget")), original,
+                                 "$x = 1;", "$x = getwidgetData() . widget;")
+    assert "getwidgetData" in (p.ws / "a.php").read_text()
+    # The file spells the term "Crm" only: AI-written lines take that spelling.
+    assert text == original.replace("$x = 1;", "$x = getCrmData() . Crm;")
+    assert "widget" not in text
+
+
+def test_integrate_restores_all_caps_replacement(make_repo):
+    original = "<?php\ninterface IZorblaxRepository {}\n$x = 1;\n"
+    p, _, text = _integrate_line(make_repo, _terms_yaml(("Zorblax", "PX")), original,
+                                 "$x = 1;", "$x = IPXRepository::class;")
+    assert "IPXRepository" in (p.ws / "a.php").read_text()
+    assert text == original.replace("$x = 1;", "$x = IZorblaxRepository::class;")
+    assert "PX" not in text
+
+
+def test_integrate_new_file_restores_every_replacement(make_repo):
+    repo = make_repo({"a.php": "<?php\n", "ai-safe.terms.yaml": TERMS})
+    p = prepare(repo, terms_cfg())
+    (p.ws / "b.php").write_text("<?php new ProductXAPI(); $productxID; ProductXs\n")
+    res = integrate(p.session, p.cfg, p.scanner, confirm=APPROVE, cwd=repo)
+    assert not res.aborted, res.reason
+    # Case-sensitive: "productx" is not the replacement and is kept as the AI wrote it.
+    assert (repo / "b.php").read_text() == "<?php new ZorblaxAPI(); $productxID; Zorblaxs\n"

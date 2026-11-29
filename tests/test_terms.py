@@ -270,8 +270,9 @@ def test_multiword_same_line_only():
 
 
 def test_longest_rule_first():
-    m = TermMapper([TermRule(term="ZBX", replacement="PX"), TermRule(term="ZBX Pro", replacement="PXP")])
-    assert m.apply_text("ZBX Pro and ZBX") == "PXP and PX"
+    # Forward: the longer term wins. (Replacements must not contain each other: C1.)
+    m = TermMapper([TermRule(term="ZBX", replacement="PX"), TermRule(term="ZBX Pro", replacement="Suite")])
+    assert m.apply_text("ZBX Pro and ZBX") == "Suite and PX"
 
 
 def test_reverse_roundtrip_config_form():
@@ -375,13 +376,15 @@ def test_leftovers_lines_and_except():
 
 
 def test_reverse_is_case_sensitive_and_longest_first():
-    m = TermMapper([TermRule(term="Zorblax", replacement="PX"), TermRule(term="Quintor", replacement="PX Pro")])
-    assert m.reverse_text("PX Pro and PX, px") == "Quintor and Zorblax, px"
-    assert m.find_reverse("PX Pro and PX") == [TermMatch(0, 6, 1), TermMatch(11, 13, 0)]
+    # Replacements may still overlap partially ("Nova" / "vault" in "Novault"): the longer wins.
+    m = TermMapper([TermRule(term="Zorblax", replacement="Nova"), TermRule(term="Quintor", replacement="vault")])
+    assert m.find_reverse("Novault") == [TermMatch(2, 7, 1)]
+    assert m.reverse_text("Novault and Nova, nova VAULT") == "NoQuintor and Zorblax, nova VAULT"
 
 
-def test_reverse_boundaries():
-    assert CI.reverse_text("ProductXService, myProductX, ProductXs, ProductX2") == "ZBXService, myZBX, ProductXs, ZBX2"
+def test_reverse_has_no_boundaries():
+    # Plain substring (C1): inflected forms such as "ProductXs" are restored too.
+    assert CI.reverse_text("ProductXService, myProductX, ProductXs, ProductX2") == "ZBXService, myZBX, ZBXs, ZBX2"
 
 
 def test_reverse_path():
@@ -452,7 +455,10 @@ def test_multiword_horizontal_unicode_whitespace_maps(gap):
     m = TermMapper([TermRule(term="Quintor Labs", replacement="Product C")])
     assert m.apply_text("Quintor" + gap + "Labs") == "Product C"
     assert m.split_line_warnings("Quintor" + gap + "Labs") == []
-    assert m.reverse_text("Product" + gap + "C") == "Quintor Labs"
+    # The workspace only ever holds the replacement exactly as configured; reverse is a plain
+    # substring of it (C1), so only that form is restored.
+    assert m.reverse_text(m.apply_text("Quintor" + gap + "Labs")) == "Quintor Labs"
+    assert m.reverse_text("Product" + gap + "C") == "Product" + gap + "C"
 
 
 @pytest.mark.parametrize("gap", ["\r", "\n", "\x0b", "\x0c", "\x85", "\u2028", "\u2029", " \x0c "])
@@ -536,3 +542,64 @@ def test_shared_naming_uses_mapped_keys():
     assert e.also_used_as == ["ACME_PASSWORD", "BETA_PASSWORD"]
     for text in [e.name, *e.also_used_as]:
         assert "ZORBLAX" not in text.upper() and "QUINTOR" not in text.upper()
+
+
+# --- final review: reverse undoes every forward replacement (C1) --------------
+
+
+def test_overlapping_replacements_rejected(tmp_path):
+    # Acme -> Pro, Zorb -> ProMax: "AcmeMax" -> "ProMax" would come back as the other term.
+    write_terms(tmp_path, [("Acme", "Pro"), ("Zorb", "ProMax")])
+    with pytest.raises(ConfigError) as e:
+        load_terms(tmp_path)
+    assert "rule #2: replacement overlaps the replacement of rule #1" in str(e.value)
+    assert "acme" not in str(e.value).lower() and "zorb" not in str(e.value).lower()
+    write_terms(tmp_path, [("Zorb", "promax"), ("Acme", "PRO")])  # compared case-folded
+    with pytest.raises(ConfigError, match="rule #1: replacement overlaps the replacement of rule #2"):
+        load_terms(tmp_path)
+
+
+def test_mapper_rejects_overlapping_replacements():
+    with pytest.raises(ValueError, match="rule #2"):
+        TermMapper([TermRule(term="Acme", replacement="Pro"), TermRule(term="Zorb", replacement="ProMax")])
+
+
+@pytest.mark.parametrize("original", [
+    "ZorblaxAPI", "ZorblaxDB", "$zorblaxID", "ZorblaxV2", "getZorblaxURL()", "IZorblaxRepository",
+])
+def test_reverse_finds_every_forward_replacement(original):
+    for repl in ("ProductX", "widget", "PX"):
+        m = TermMapper([TermRule(term="Zorblax", replacement=repl)])
+        mapped, bad = m.apply_text_checked(original)
+        assert mapped != original and bad is None, (original, repl)
+        assert m.reverse_text(mapped).casefold() == original.casefold()
+
+
+def test_reverse_lowercase_and_all_caps_replacement():
+    crm = TermMapper([TermRule(term="crm", replacement="widget")])
+    assert crm.apply_text("getCrmData") == "getwidgetData"
+    assert crm.reverse_text("getwidgetData") == "getcrmData"
+    px = TermMapper([TermRule(term="Zorblax", replacement="PX")])
+    assert px.apply_text("IZorblaxRepository") == "IPXRepository"
+    assert px.reverse_text("IPXRepository") == "IZorblaxRepository"
+
+
+def test_reverse_is_plain_substring_of_the_replacement():
+    assert ZORBLAX.reverse_text("ProductXAPI ProductXs myProductX ProductX2") == "ZorblaxAPI Zorblaxs myZorblax Zorblax2"
+    assert ZORBLAX.reverse_text("productx PRODUCTX") == "productx PRODUCTX"  # case-sensitive
+
+
+def test_apply_text_checked_reports_irreversible_mapping():
+    # "aZorb" -> "aaa": the reverse finds "aa" at 0, the forward wrote it at 1.
+    m = TermMapper([TermRule(term="Zorb", replacement="aa")])
+    assert m.apply_text_checked("aZorb") == ("aaa", 1)
+    assert m.apply_text_checked("x Zorb") == ("x aa", None)
+    # The replacement becomes pseudonym-shaped: the reverse skips it.
+    m = TermMapper([TermRule(term="Quintor", replacement="Px"), TermRule(term="Zorblax", replacement="abc")])
+    assert m.apply_text_checked("h-Zorblax123") == ("h-abc123", 2)
+    assert m.apply_text_checked("x-Zorblax123 Quintor") == ("x-abc123 Px", None)
+
+
+def test_mapper_rejects_duplicate_replacements():
+    with pytest.raises(ValueError, match="rule #2"):
+        TermMapper([TermRule(term="Acme", replacement="Pro"), TermRule(term="Zorb", replacement="pro")])
