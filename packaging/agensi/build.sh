@@ -17,8 +17,8 @@ PACKAGED=(src skills install.sh pyproject.toml LICENSE SECURITY.md)
 diff -r skills src/ai_safe/skill_templates >/dev/null \
   || { echo "error: skills/ and src/ai_safe/skill_templates/ differ" >&2; exit 1; }
 
-# A release build comes from a clean, tagged commit, so the zip, VERSION and the GitHub
-# fallback in SKILL.md all point at the same published source.
+# A release build comes from a clean, tagged commit, so the zip and VERSION identify
+# exactly which source was shipped. The tag can stay local (the repository may be private).
 # AI_SAFE_ALLOW_DIRTY=1 builds a local test package from the working tree instead.
 COMMIT="$(git rev-parse HEAD)"
 if TAG="$(git describe --tags --exact-match HEAD 2>/dev/null)" && git diff HEAD --quiet -- "${PACKAGED[@]}"; then
@@ -29,7 +29,7 @@ elif [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
   echo "warning: development build - do not upload this package" >&2
 else
   echo "error: release builds need a clean, tagged HEAD (packaged files: ${PACKAGED[*]})." >&2
-  echo "       Commit, tag and push first, or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
+  echo "       Commit and tag first (git tag vX.Y.Z), or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
   exit 1
 fi
 PKG_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
@@ -41,7 +41,7 @@ mkdir -p "$PKG"
 git ls-files -z -- "${PACKAGED[@]}" | xargs -0 -I{} cp --parents {} "$PKG/"
 chmod 0755 "$PKG/install.sh"
 
-# Skill-specific files (SKILL.md gets the release tag for its GitHub fallback)
+# Skill-specific files (SKILL.md names the release tag)
 sed "s/@RELEASE_TAG@/$TAG/g" "$HERE/SKILL.md" > "$PKG/SKILL.md"
 cp "$HERE/README.md" "$PKG/"
 mkdir -p "$PKG/references"
@@ -53,7 +53,6 @@ ai-safe $PKG_VERSION
 release: $TAG
 commit: $COMMIT
 build: $STATE
-source: https://github.com/milcenni/ai-safe/tree/$TAG
 EOF
 
 # Checksums of every file, so the agent (or the user) can verify the folder before installing

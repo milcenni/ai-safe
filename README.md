@@ -68,8 +68,7 @@ loads) and paste this prompt:
 > Ask me whether to install globally or locally into this project. If this project is not a Git
 > repository, initialise Git first. Add `.ai-safe/` and `.claude/settings.local*.json` to .gitignore. Ask
 > me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
-> (`--php`). Install only from the skill or the GitHub release it names: if neither is available, stop
-> and ask me.
+> (`--php`). Install only from the skill's own files: if they are not available, stop and ask me.
 
 The skill verifies its files (`SHA256SUMS`) and asks before every download. Then run `ai-safe start`
 and `ai-safe open` yourself in a normal terminal.

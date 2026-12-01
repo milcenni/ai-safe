@@ -50,15 +50,10 @@ not you.
      If any file fails the check, stop and tell the user the skill folder was modified. Do
      not install. Otherwise `<src>` is `<skill-dir>`.
    - If `install.sh` is not there (the instructions were loaded without the skill's files,
-     for example through an MCP server), ask the user for consent to download the same
-     release from GitHub, then:
-
-     ```bash
-     git clone --depth 1 --branch @RELEASE_TAG@ https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe-@RELEASE_TAG@
-     ```
-
-     If that directory already exists, ask before using or replacing it. `<src>` is
-     `~/.local/src/ai-safe-@RELEASE_TAG@`. If GitHub is not reachable, stop and ask the user.
+     for example through an MCP server), stop. The source code ships only inside this
+     skill's files. Tell the user to download the `ai-safe-setup` skill from agensi.io into
+     their skills directory (for example `~/.claude/skills/ai-safe-setup/`), start a new
+     session, and ask again. Do not look for ai-safe anywhere else.
 
 3. **Ask where to install.**
    - **Global** (for the user's account): `~/.local/share/ai-safe`, `~/.local/bin/ai-safe`,
@@ -137,7 +132,7 @@ bash <src>/install.sh --uninstall --local /path/to/project
 
 ## Failure conditions: stop and tell the user
 - Unsupported OS (not Linux/macOS), Python older than 3.11, or missing Git or curl.
-- `SHA256SUMS` verification fails, or the GitHub fallback cannot be reached.
+- `SHA256SUMS` verification fails, or the skill's files (`install.sh`, `src/`) are missing.
 - The user does not consent to downloads (the installer then installs nothing).
 - `install.sh` exits with an error: show the error line, do not retry with different flags
   on your own, and do not edit the installer.

@@ -69,7 +69,6 @@ The full workflow (integrate, resync, cleanup) is in `references/after-install.m
 
 To check the folder yourself: `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
 
-If your agent loads this skill without its files (for example through an MCP server), it
-asks before downloading the same release from GitHub instead.
-
-Source and issues: https://github.com/milcenni/ai-safe
+The installer needs this skill's files on disk. If your agent loads only the instructions
+(for example through an MCP server), it asks you to download the skill from agensi.io first.
+Questions and issues: use the skill's page on agensi.io.
