@@ -81,7 +81,7 @@ ok=1
 echo "AI_SAFE_SOURCE=$T"
 """
 
-CLONE = """git clone --quiet --depth 1 --branch @TAG@ @URL@ "$T/@NAME@" </dev/null \\
+CLONE = """git -c advice.detachedHead=false clone --quiet --depth 1 --branch @TAG@ @URL@ "$T/@NAME@" </dev/null \\
   || fail "@NAME@: git clone failed"
 [ "$(git -C "$T/@NAME@" rev-parse HEAD)" = "@SHA@" ] \\
   || fail "@NAME@: the cloned commit is not the pinned commit\""""

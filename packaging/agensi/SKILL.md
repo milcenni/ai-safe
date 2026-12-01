@@ -113,7 +113,8 @@ developer runs, not you.
 
    Add `--php` or `--no-gitleaks` as agreed. Use `--force` only if the user wants to
    reinstall over an existing installation. If the installer fails, show its error line, do
-   not retry with different flags on your own, do not edit the installer, and go to step 10.
+   not retry with different flags on your own, do not edit the installer, and go to step 10,
+   then stop.
 
 8. **Project settings (ask first).**
    - Recommend adding `.claude/settings.local*.json` to the project's `.gitignore`, and add

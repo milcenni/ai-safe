@@ -25,25 +25,38 @@ SPLIT_ROOT="$(cd "$SPLIT_HERE/../.." && pwd)"
 SPLIT_PATHS=(src skills install.sh pyproject.toml LICENSE SECURITY.md packaging/split packaging/release.conf)
 
 # split_gate [extra paths...]
-# Set COMMIT, TAG and STATE. A release export comes from a clean, tagged HEAD, so VERSION
-# identifies exactly which source was published. The tag can stay local (this repository is
-# private). AI_SAFE_ALLOW_DIRTY=1 exports the working tree as a development build instead.
+# Set COMMIT, TAG and STATE. A release export comes from a clean HEAD tagged v<version of
+# pyproject.toml>, so VERSION identifies exactly which source was published. The tag can stay
+# local (this repository is private). AI_SAFE_ALLOW_DIRTY=1 exports the working tree as a
+# development build instead (a tag that does not match the version is then only a warning).
 split_gate() {
-  local dirty
+  local dirty version
   COMMIT="$(git -C "$SPLIT_ROOT" rev-parse HEAD)" || return 1
+  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SPLIT_ROOT/pyproject.toml")"
+  [ -n "$version" ] || { echo "error: no version in pyproject.toml" >&2; return 1; }
   # Clean = no modified, staged or untracked files in the exported paths.
   dirty="$(git -C "$SPLIT_ROOT" status --porcelain -- "${SPLIT_PATHS[@]}" "$@")" || return 1
   if TAG="$(git -C "$SPLIT_ROOT" describe --tags --exact-match HEAD 2>/dev/null)" && [ -z "$dirty" ]; then
-    STATE="release"
-  elif [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
+    if [ "$TAG" = "v$version" ]; then
+      STATE="release"
+      return 0
+    fi
+    if [ "${AI_SAFE_ALLOW_DIRTY:-0}" != 1 ]; then
+      echo "error: release tag $TAG does not match version $version in pyproject.toml (expected v$version)." >&2
+      return 1
+    fi
+  fi
+  if [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
     TAG="$(git -C "$SPLIT_ROOT" describe --tags --abbrev=0 2>/dev/null)" \
       || { echo "error: no release tag found" >&2; return 1; }
     STATE="development build (working tree, not a release)"
     echo "warning: development build - do not publish this export" >&2
+    [ "$TAG" = "v$version" ] \
+      || echo "warning: tag $TAG does not match version $version in pyproject.toml (a release needs v$version)" >&2
   else
     echo "error: release builds need a clean, tagged HEAD (checked: ${SPLIT_PATHS[*]}${*:+ $*})." >&2
     [ -z "$dirty" ] || printf '       uncommitted:\n%s\n' "$dirty" >&2
-    echo "       Commit and tag first (git tag vX.Y.Z), or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
+    echo "       Commit and tag first (git tag v$version), or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
     return 1
   fi
 }

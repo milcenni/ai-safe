@@ -366,6 +366,7 @@ def test_fetch_block_end_to_end(tmp_path: Path, case: str) -> None:
         return
 
     assert res.returncode == 0, res.stderr
+    assert "detached" not in (res.stdout + res.stderr).lower()
     last = res.stdout.strip().splitlines()[-1]
     assert last.startswith("AI_SAFE_SOURCE=")
     src = Path(last.split("=", 1)[1])
@@ -415,7 +416,18 @@ def test_agensi_dev_build(tmp_path: Path) -> None:
         assert not any(n.endswith(("SHA256SUMS", ".py", "install.sh")) for n in names)
 
 
-def _published_copy(tmp_path: Path, fresh: Path, name: str, tag: str, push_tag: bool) -> Path:
+def _github_owner() -> str:
+    conf = (PROJECT_ROOT / "packaging" / "release.conf").read_text(encoding="utf-8")
+    return next(line.split("=", 1)[1].strip() for line in conf.splitlines() if line.startswith("GITHUB_OWNER="))
+
+
+def _set_origin(copy: Path, origin: Path, url: str) -> None:
+    """origin names the public repository; insteadOf sends Git to the local bare repository."""
+    _git(copy, "config", "remote.origin.url", url)
+    _git(copy, "config", f"url.file://{origin}.insteadOf", url)
+
+
+def _published_copy(tmp_path: Path, fresh: Path, name: str, tag: str, push_tag: bool, url: str) -> Path:
     copy = tmp_path / "copies" / name
     shutil.copytree(fresh / name, copy)
     origin = tmp_path / "origin.git"
@@ -424,36 +436,110 @@ def _published_copy(tmp_path: Path, fresh: Path, name: str, tag: str, push_tag: 
     _git(copy, "add", "-A")
     _git(copy, "commit", "-q", "-m", "release")
     _git(copy, "tag", "-a", "-m", tag, tag)
-    _git(copy, "remote", "add", "origin", f"file://{origin}")
+    _git(copy, "remote", "add", "origin", url)
+    _set_origin(copy, origin, url)
     _git(copy, "push", "-q", "origin", "HEAD:refs/heads/main")
     if push_tag:
         _git(copy, "push", "-q", "origin", tag)
     return copy
 
 
-@pytest.mark.parametrize("case", ["ok", "tag_not_pushed", "untracked", "stale"])
+RELEASE_CHECK_FAILURES = {
+    "tag_not_pushed": "on origin does not point at HEAD",
+    "untracked": "uncommitted, untracked or ignored files",
+    "stale": "differs from a fresh export",
+    "wrong_origin": "origin is not",
+    "assume_unchanged": "a clone of tag v9.9.9 differs from the working copy",
+}
+
+
+@pytest.mark.parametrize("case", ["ok_ssh_alias", "ok_https", *RELEASE_CHECK_FAILURES])
 def test_agensi_release_checks(tmp_path: Path, case: str) -> None:
     tag = "v9.9.9"
     name = "ai-safe-installer"
+    owner = _github_owner()
+    url = f"https://github.com/{owner}/{name}.git" if case == "ok_https" else f"git@gh-alias:{owner}/{name}.git"
     fresh = tmp_path / "fresh"
     assert _dev_export(fresh, tag).returncode == 0
-    copy = _published_copy(tmp_path, fresh, name, tag, push_tag=case != "tag_not_pushed")
+    copy = _published_copy(tmp_path, fresh, name, tag, push_tag=case != "tag_not_pushed", url=url)
     if case == "untracked":
         (copy / "notes.txt").write_text("local\n")
-    if case == "stale":
+    if case in ("stale", "assume_unchanged"):
         (copy / "README.md").write_text("older release\n")
         _git(copy, "commit", "-q", "-am", "stale")
         _git(copy, "tag", "-f", "-a", "-m", tag, tag)
-        _git(copy, "push", "-q", "-f", "origin", tag)
-    script = '. "$1" && TAG="$2" && verify_working_copy "$3" "$4" "$5"'
+        _git(copy, "push", "-q", "-f", "origin", "HEAD:refs/heads/main", tag)
+    if case == "assume_unchanged":
+        # The working tree shows the current export, but the tagged commit holds an old file.
+        shutil.copy2(fresh / name / "README.md", copy / "README.md")
+        _git(copy, "update-index", "--assume-unchanged", "README.md")
+        assert _git(copy, "status", "--porcelain", "--ignored").stdout == ""
+    if case == "wrong_origin":
+        _set_origin(copy, tmp_path / "origin.git", f"git@github.com:someone-else/{name}.git")
+    clones = tmp_path / "clones"
+    clones.mkdir()
+    script = '. "$1" && TAG="$2" && verify_working_copy "$3" "$4" "$5" "$6"'
     res = subprocess.run(
-        ["bash", "-c", script, "_", str(AGENSI_BUILD), tag, name, str(copy), str(fresh)],
+        ["bash", "-c", script, "_", str(AGENSI_BUILD), tag, name, str(copy), str(fresh), str(clones)],
         capture_output=True, text=True, timeout=60,
     )
-    if case == "ok":
-        assert res.returncode == 0, res.stderr
-        assert res.stdout.strip() == _git(copy, "rev-parse", "HEAD").stdout.strip()
-    else:
+    if case in RELEASE_CHECK_FAILURES:
         assert res.returncode != 0
-        assert name in res.stderr
+        assert f"error: {name}: " in res.stderr
+        assert RELEASE_CHECK_FAILURES[case] in res.stderr
         assert res.stdout == ""
+        return
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.strip() == _git(copy, "rev-parse", "HEAD").stdout.strip()
+    # The checksums come from the clone, which holds exactly the working copy's files.
+    sums = {p.relative_to(clones / name): p.read_bytes() for p in (clones / name).rglob("*")
+            if p.is_file() and ".git" not in p.relative_to(clones / name).parts}
+    assert sums == {p.relative_to(copy): p.read_bytes() for p in copy.rglob("*")
+                    if p.is_file() and ".git" not in p.relative_to(copy).parts}
+
+
+def _tagged_clone(tmp_path: Path, tag: str) -> Path:
+    """A throwaway clone of this repository with one extra commit tagged ``tag`` (the real
+    repository is never tagged)."""
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(PROJECT_ROOT), str(clone)], check=True)
+    # Test the working tree's build scripts, not the last committed ones.
+    shutil.rmtree(clone / "packaging" / "split")
+    shutil.copytree(SPLIT_BUILD.parent, clone / "packaging" / "split")
+    shutil.copy2(PROJECT_ROOT / "packaging" / "release.conf", clone / "packaging" / "release.conf")
+    _git(clone, "add", "-A", "packaging/split", "packaging/release.conf")
+    _git(clone, "commit", "-q", "--allow-empty", "-m", "release candidate")
+    _git(clone, "tag", tag)
+    return clone
+
+
+def _version() -> str:
+    pyproject = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    return next(line.split('"')[1] for line in pyproject.splitlines() if line.startswith("version = "))
+
+
+@pytest.mark.parametrize("case", ["match", "mismatch", "mismatch_dev"])
+def test_release_tag_must_match_version(tmp_path: Path, case: str) -> None:
+    tag = f"v{_version()}" if case == "match" else "v0.0.1"
+    clone = _tagged_clone(tmp_path, tag)
+    out = tmp_path / "out"
+    env = {**os.environ, "AI_SAFE_SPLIT_OUT": str(out)}
+    env.pop("AI_SAFE_ALLOW_DIRTY", None)
+    if case == "mismatch_dev":
+        env["AI_SAFE_ALLOW_DIRTY"] = "1"
+    res = subprocess.run(
+        ["bash", str(clone / "packaging" / "split" / "build.sh")], capture_output=True, text=True, env=env, timeout=120,
+    )
+    if case == "mismatch":
+        assert res.returncode != 0
+        assert f"release tag v0.0.1 does not match version {_version()}" in res.stderr
+        assert not out.exists()
+        return
+    assert res.returncode == 0, res.stderr
+    version_file = (out / "ai-safe-core" / "VERSION").read_text(encoding="utf-8")
+    if case == "match":
+        assert "build: release" in version_file
+        assert "warning" not in res.stderr
+    else:
+        assert "build: development" in version_file
+        assert "does not match version" in res.stderr
