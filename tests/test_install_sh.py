@@ -40,6 +40,7 @@ if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
   else
     echo "incomplete $src" >> "$PIP_LOG"
   fi
+  ls "$src/src/ai_safe/skill_templates" > "$PIP_LOG.templates" 2>/dev/null
   mkdir -p "$src/build" "$src/src/ai_safe.egg-info" || exit 1   # what an in-tree setuptools build writes
   exit 0
 fi
@@ -151,11 +152,65 @@ def test_install_builds_outside_source_tree(tmp_path: Path, layout: str, extra: 
     assert os.access(project / ".ai-safe" / "bin" / "ai-safe", os.X_OK)
 
 
-def test_split_layout_missing_stub_repo_fails(tmp_path: Path) -> None:
+SPLIT_REPOS = {"core": ["ai-safe-core"], "stub": ["ai-safe-skills-stub"], "both": ["ai-safe-core", "ai-safe-skills-stub"]}
+
+
+@pytest.mark.parametrize("missing", list(SPLIT_REPOS))
+def test_split_layout_missing_repo_fails(tmp_path: Path, missing: str) -> None:
     src = _split_copy(tmp_path)
-    shutil.rmtree(tmp_path / "ai-safe-skills-stub")
+    for name in SPLIT_REPOS[missing]:
+        shutil.rmtree(tmp_path / name)
     project = _project(tmp_path)
     res = _run_install(tmp_path, src, project, [])
     assert res.returncode != 0
-    assert "ai-safe-skills-stub" in res.stderr
+    if missing == "both":
+        assert (
+            "ai-safe source not found: expected src/ here, or ai-safe-core and ai-safe-skills-stub "
+            f"next to {src}"
+        ) in res.stderr
+    else:
+        assert f"{SPLIT_REPOS[missing][0]} is missing" in res.stderr
     assert not (project / ".ai-safe").exists()
+    assert not (project / ".claude").exists()
+
+
+@pytest.mark.parametrize("name", ["README.md", "pyproject.toml"])
+def test_split_layout_incomplete_core_fails(tmp_path: Path, name: str) -> None:
+    src = _split_copy(tmp_path)
+    (tmp_path / "ai-safe-core" / name).unlink()
+    project = _project(tmp_path)
+    res = _run_install(tmp_path, src, project, [])
+    assert res.returncode != 0
+    assert f"ai-safe source incomplete: {name} not found in {tmp_path / 'ai-safe-core'}" in res.stderr
+    assert not (project / ".ai-safe").exists()
+
+
+def test_uninstall_from_lone_installer(tmp_path: Path) -> None:
+    src = _split_copy(tmp_path)
+    shutil.rmtree(tmp_path / "ai-safe-core")
+    shutil.rmtree(tmp_path / "ai-safe-skills-stub")
+    project = _project(tmp_path)
+    res = _run_install(tmp_path, src, project, ["--uninstall"])
+    assert res.returncode == 0, res.stderr
+
+
+@pytest.mark.parametrize("repo", ["ai-safe-installer", "ai-safe-core", "ai-safe-skills-stub"])
+def test_split_layout_refuses_source_repo_as_project(tmp_path: Path, repo: str) -> None:
+    src = _split_copy(tmp_path)
+    project = tmp_path / repo
+    res = _run_install(tmp_path, src, project, [])
+    assert res.returncode != 0
+    assert "install into your project, not into the ai-safe source tree" in res.stderr
+    assert not (project / ".ai-safe").exists()
+
+
+def test_split_layout_ships_only_stub_templates(tmp_path: Path) -> None:
+    src = _split_copy(tmp_path)
+    stale = tmp_path / "ai-safe-core" / "src" / "ai_safe" / "skill_templates" / "stale-skill"
+    stale.mkdir(parents=True)
+    (stale / "SKILL.md").write_text("stale\n")
+    project = _project(tmp_path)
+    res = _run_install(tmp_path, src, project, [])
+    assert res.returncode == 0, res.stderr
+    shipped = Path(f"{tmp_path / 'pip.log'}.templates").read_text().split()
+    assert sorted(shipped) == sorted(p.name for p in (PROJECT_ROOT / "skills").iterdir())

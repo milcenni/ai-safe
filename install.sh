@@ -123,9 +123,15 @@ else
   [ -f "$CORE_DIR/src/ai_safe/cli.py" ] || die "ai-safe source not found: ai-safe-core is missing next to $SRC_DIR"
   [ -d "$STUB_DIR" ] || die "ai-safe source not found: ai-safe-skills-stub is missing next to $SRC_DIR"
 fi
+for f in pyproject.toml README.md; do
+  [ -f "$CORE_DIR/$f" ] || die "ai-safe source incomplete: $f not found in $CORE_DIR"
+done
 for s in "${SKILLS[@]}"; do
   [ -f "$STUB_DIR/$s/SKILL.md" ] || die "ai-safe source incomplete: $STUB_DIR/$s/SKILL.md is missing"
 done
+if [ "$MODE" = "local" ] && { [ "$PROJECT" = "$CORE_DIR" ] || [ "$PROJECT" = "$STUB_DIR" ]; }; then
+  die "install into your project, not into the ai-safe source tree"
+fi
 
 # -------------------------------------------------------- prerequisites ----
 case "$(uname -s)" in
@@ -170,7 +176,8 @@ BUILD_SRC="$(mktemp -d)"
 cp -R "$CORE_DIR/pyproject.toml" "$CORE_DIR/README.md" "$CORE_DIR/src" "$BUILD_SRC/"
 [ -f "$CORE_DIR/LICENSE" ] && cp "$CORE_DIR/LICENSE" "$BUILD_SRC/"
 chmod -R u+w "$BUILD_SRC"   # the copy keeps a read-only source's modes; the build writes into it
-for s in "${SKILLS[@]}"; do   # the package ships the skills as templates (split layout: from the stub repo)
+rm -rf "$BUILD_SRC/src/ai_safe/skill_templates"   # ship exactly the stub repo's skills as templates
+for s in "${SKILLS[@]}"; do
   mkdir -p "$BUILD_SRC/src/ai_safe/skill_templates/$s"
   cp "$STUB_DIR/$s/SKILL.md" "$BUILD_SRC/src/ai_safe/skill_templates/$s/SKILL.md"
 done
