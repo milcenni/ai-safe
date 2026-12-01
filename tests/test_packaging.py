@@ -101,6 +101,18 @@ def test_split_build(tmp_path: Path) -> None:
     assert "incomplete" not in (work / "pip.log").read_text()
 
 
+def test_split_dev_build_is_marked_and_not_publishable(tmp_path: Path) -> None:
+    res = _split_build(tmp_path)
+    assert res.returncode == 0, res.stderr
+    for name in SPLIT_NAMES:
+        lines = (tmp_path / name / "VERSION").read_text(encoding="utf-8").splitlines()
+        assert lines[2].startswith("commit: ")
+        assert lines[3] == "build: development build (working tree, not a release)"
+    assert "DEVELOPMENT BUILD - do not publish" in res.stdout
+    assert "git tag" not in res.stdout
+    assert "git push" not in res.stdout
+
+
 def test_split_build_keeps_git_and_removes_stale(tmp_path: Path) -> None:
     core = _committed_repo(tmp_path / "ai-safe-core")
     res = _split_build(tmp_path)

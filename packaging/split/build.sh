@@ -49,12 +49,15 @@ split_gate() {
 }
 
 # export_split <out_dir>
-# Write the three repositories under <out_dir>/. Needs TAG (see split_gate). Runs in a
+# Write the three repositories under <out_dir>/. Needs COMMIT, TAG and STATE (see
+# split_gate). A development export is marked in VERSION (build: ...) and gets no publish
+# steps. Runs in a
 # subshell, so its options, traps and cd do not leak into a script that sources this file.
 export_split() (
   set -euo pipefail
   out="${1:?usage: export_split <out_dir>}"
-  : "${TAG:?export_split: run split_gate first}"
+  : "${COMMIT:?export_split: run split_gate first}" "${TAG:?export_split: run split_gate first}"
+  : "${STATE:?export_split: run split_gate first}"
   case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
   out="${out%/}"
   if [ "$out" = "$SPLIT_ROOT/$PUBLIC_DIR" ]; then shown="$PUBLIC_DIR"; else shown="$out"; fi
@@ -100,7 +103,8 @@ export_split() (
   cp packaging/split/README-installer.md "$tree/$REPO_INSTALLER/README.md"
 
   for name in "${repos[@]}"; do
-    printf 'ai-safe %s\nrelease: %s\n' "$version" "$TAG" > "$tree/$name/VERSION"
+    printf 'ai-safe %s\nrelease: %s\ncommit: %s\nbuild: %s\n' "$version" "$TAG" "$COMMIT" "$STATE" \
+      > "$tree/$name/VERSION"
   done
 
   # Sanity checks on the staged trees
@@ -141,7 +145,16 @@ export_split() (
   done
 
   echo "exported $TAG (ai-safe $version) to $shown/: ${repos[*]}"
-  [ "${STATE:-}" = release ] || echo "note: development build - do not tag or push it"
+  if [ "$STATE" != release ]; then
+    # Never print publish steps for a working-tree export: the tag would name a different source.
+    echo
+    echo "DEVELOPMENT BUILD - do not publish: do not commit, tag or push these working copies."
+    echo "VERSION says 'build: $STATE'."
+    echo "When you are done testing, discard the export in each working copy"
+    echo "(git checkout . && git clean -fd). To publish, commit this repository, create a"
+    echo "release tag (vX.Y.Z) on that commit, and run this script again without AI_SAFE_ALLOW_DIRTY."
+    exit 0
+  fi
   echo
   echo "Next steps - run them yourself; this script never commits, tags or pushes:"
   for name in "${repos[@]}"; do
