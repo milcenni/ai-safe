@@ -238,17 +238,35 @@ def test_launch_refused_unless_configured(make_repo, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+SKILL_FRONTMATTER = re.compile(r"^---\nname: (.+)\ndescription: (.+)\n---\n")
+
+
 @pytest.mark.parametrize("name", SKILL_NAMES)
 def test_skills_complete_and_in_sync(name):
+    # installed and workspace skills are short stubs; the full text is loaded through Agensi
     text = skill_template(name)
-    m = re.match(r"^---\nname: (.+)\ndescription: (.+)\n---\n", text)
+    m = SKILL_FRONTMATTER.match(text)
+    assert m and m.group(1) == name and len(m.group(2)) > 40
+    assert f"get_skill {name}" in text
+    for section in ("## Execution boundaries", "## Failure conditions"):
+        assert section in text, (name, section)
+    assert (PROJECT_ROOT / "skills" / name / "SKILL.md").read_text() == text
+    # skills must never trip the detector themselves
+    assert BuiltinDetector().scan_text(text, f"{name}/SKILL.md") == []
+    assert len(text.splitlines()) <= (90 if name == "ai-safe" else 45), name
+
+
+@pytest.mark.parametrize("name", SKILL_NAMES)
+def test_full_skills_complete(name):
+    text = (PROJECT_ROOT / "packaging" / "agensi" / "skills" / name / "SKILL.md").read_text()
+    m = SKILL_FRONTMATTER.match(text)
     assert m and m.group(1) == name and len(m.group(2)) > 40
     for section in ("Execution boundaries", "Failure conditions"):
         assert section in text, (name, section)
     assert "Expected inputs" in text and "Outputs" in text
-    assert (PROJECT_ROOT / "skills" / name / "SKILL.md").read_text() == text
-    # skills must never trip the detector themselves
     assert BuiltinDetector().scan_text(text, f"{name}/SKILL.md") == []
+    # the stub carries the same frontmatter, so both trigger on the same requests
+    assert SKILL_FRONTMATTER.match(skill_template(name)).group(0) == m.group(0)
 
 
 def test_main_skill_covers_required_rules():
