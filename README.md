@@ -51,8 +51,31 @@ Developer repo → discovery → classification → sanitization → AI workspac
 
 ## Quick Start: ask your AI to install
 
-Open your AI coding agent in the project you want to protect and paste this prompt. You do not need to
-clone anything first:
+ai-safe is published on [agensi.io](https://www.agensi.io/skills/ai-safe-setup) as the free
+**`ai-safe-setup`** skill. The skill contains ai-safe's complete source code and installer, so you do not
+need to clone anything.
+
+**1. Add the skill** (or connect your agent to Agensi's MCP server and pick `ai-safe-setup` there):
+
+```bash
+mkdir -p ~/.claude/skills && curl -sL https://www.agensi.io/api/install/ai-safe-setup | tar xz -C ~/.claude/skills/
+```
+
+**2. Open your AI coding agent** in the project you want to protect (start a new session so the skill
+loads) and paste this prompt:
+
+> Install ai-safe for me with the ai-safe-setup skill and follow its instructions step by step.
+> Ask me whether to install globally or locally into this project. If this project is not a Git
+> repository, initialise Git first. Add `.ai-safe/` and `.claude/settings.local*.json` to .gitignore. Ask
+> me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
+> (`--php`). Install only from the skill or the GitHub release it names: if neither is available, stop
+> and ask me.
+
+The skill verifies its files (`SHA256SUMS`) and asks before every download. Then run `ai-safe start`
+and `ai-safe open` yourself in a normal terminal.
+
+<details>
+<summary>Without Agensi: install from GitHub</summary>
 
 > Install ai-safe for me from https://github.com/milcenni/ai-safe. Clone it to `~/.local/src/ai-safe`
 > (or run `git pull` there if it already exists), read its `AGENTS.md`, and follow section 2 step by step.
@@ -61,8 +84,7 @@ clone anything first:
 > me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
 > (`--php`). Install only from that URL: if it is not reachable, stop and ask me.
 
-The agent follows [AGENTS.md](AGENTS.md) and asks before every download. Then run `ai-safe start` and
-`ai-safe open` yourself in a normal terminal.
+</details>
 
 Those two commands are yours, not the agent's: `start` reads your real repository, and `open` starts the AI
 session on the verified workspace. Inside the workspace the AI works freely. When you want the latest
@@ -256,7 +278,13 @@ git clone https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.
 
 `install.sh` asks before downloading anything: Python packages from PyPI, and the official Gitleaks
 release, whose SHA-256 is verified. It uses no sudo and adds `.ai-safe/` to the project's `.gitignore`.
+It builds from a temporary copy of the source, so it never writes into the directory it runs from.
 `--uninstall` reverses it. AI agents should follow [AGENTS.md](AGENTS.md).
+
+The same installer ships inside the `ai-safe-setup` skill on agensi.io (see
+[Quick Start](#quick-start-ask-your-ai-to-install)). Maintainers build that package with
+`packaging/agensi/build.sh` from a clean, tagged commit. It writes `dist/agensi/ai-safe-setup.zip`
+with `VERSION` and `SHA256SUMS`.
 
 Manual installation (development):
 

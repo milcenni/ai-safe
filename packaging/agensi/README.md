@@ -1,0 +1,75 @@
+# ai-safe-setup
+
+Keep real credentials and Git history away from AI coding agents.
+
+This skill contains the complete **ai-safe** command-line tool (MIT license) and its installer.
+Ask your agent to "install ai-safe". It checks the prerequisites, verifies the skill's files,
+asks you where to install, and asks before downloading anything. It then installs ai-safe
+with six companion skills and hands over to you. The installer never writes into the skill
+folder.
+
+## What ai-safe does
+
+AI coding agents read whatever is in your repository: `.env` files, keys in config files,
+passwords in old commits. ai-safe gives the agent a **sanitized workspace** instead:
+
+- **Scan:** finds credentials in the working tree, staged and unstaged changes, ignored files
+  and the full Git history (Gitleaks plus built-in detectors). It never prints secret values.
+- **Sanitize:** copies the project without `.git` and replaces credentials with placeholders
+  such as `${AI_SAFE_SECRET_DB_PASSWORD}`.
+- **Verify:** refuses to hand over a workspace that still contains secrets, keys or symlinks
+  (it fails closed).
+- **Review and integrate:** checks the AI's changes for hardcoded credentials and placeholder
+  misuse, and applies them to your repository only after you type an approval.
+
+## Requirements
+
+- Linux or macOS (x64 or arm64)
+- Python 3.11+ (3.12+ recommended), Git, curl
+- Network access to PyPI (Python dependencies) and GitHub (official Gitleaks release,
+  checksum-verified), but only after you agree
+- No sudo. Nothing is installed system-wide.
+
+## Usage
+
+1. Install this skill, then ask your agent: *"install ai-safe"*.
+2. Answer its questions: global or local install, consent to download, optional PHP extra.
+3. In a normal terminal, inside the repository you want to protect:
+
+   ```bash
+   ai-safe start   # scan, sanitize, verify; prints the workspace path
+   ai-safe open    # start an AI session in the workspace
+   ```
+
+The agent never runs `ai-safe start` for you. If an agent can run commands in your original
+repository, it can already read it.
+
+The full workflow (integrate, resync, cleanup) is in `references/after-install.md`.
+
+## What this skill does not do
+
+- It does not protect a repository by itself. You run `ai-safe start`.
+- It does not commit, push or launch an AI agent on its own.
+- It is not a sandbox. Isolation comes from running the AI session only inside the workspace,
+  ideally in a container that mounts only the workspace.
+- Pattern matching cannot prove absence: a clean scan is not a guarantee.
+
+## Contents
+
+| Path | Purpose |
+|---|---|
+| `SKILL.md` | Agent instructions for installing ai-safe |
+| `install.sh` | Installer (venv, Python dependencies, Gitleaks, skills) |
+| `src/ai_safe/` | ai-safe source code |
+| `skills/` | The six skills the installer adds |
+| `references/after-install.md` | Developer workflow after installation |
+| `SECURITY.md` | Threat model and security notes |
+| `VERSION` | Release tag and commit this package was built from |
+| `SHA256SUMS` | Checksums of every file. The agent verifies them before installing. |
+
+To check the folder yourself: `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
+
+If your agent loads this skill without its files (for example through an MCP server), it
+asks before downloading the same release from GitHub instead.
+
+Source and issues: https://github.com/milcenni/ai-safe
