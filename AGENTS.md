@@ -73,7 +73,7 @@ Follow these steps in order, and ask the user before each decision. Never assume
    /path/to/project/.ai-safe/bin/ai-safe version   # local
    ```
 
-   Expected output: `ai-safe 0.1.0  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
+   Expected output: `ai-safe 1.0.4  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
    that ai-safe will refuse to scan until Gitleaks is installed or they deliberately set
    `scanner.engine: builtin`.
 7. **Explain the next step and hand over.** The user runs `ai-safe start` and then `ai-safe open`
