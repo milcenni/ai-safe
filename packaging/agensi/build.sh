@@ -21,14 +21,18 @@ diff -r skills src/ai_safe/skill_templates >/dev/null \
 # exactly which source was shipped. The tag can stay local (the repository may be private).
 # AI_SAFE_ALLOW_DIRTY=1 builds a local test package from the working tree instead.
 COMMIT="$(git rev-parse HEAD)"
-if TAG="$(git describe --tags --exact-match HEAD 2>/dev/null)" && git diff HEAD --quiet -- "${PACKAGED[@]}"; then
+# Clean = no modified, staged or untracked files in the packaged paths or in packaging/agensi/
+# (SKILL.md, README.md and references/ are copied from there).
+DIRTY="$(git status --porcelain -- "${PACKAGED[@]}" packaging/agensi)"
+if TAG="$(git describe --tags --exact-match HEAD 2>/dev/null)" && [ -z "$DIRTY" ]; then
   STATE="release"
 elif [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
   TAG="$(git describe --tags --abbrev=0 2>/dev/null)" || { echo "error: no release tag found" >&2; exit 1; }
   STATE="development build (working tree, not a release)"
   echo "warning: development build - do not upload this package" >&2
 else
-  echo "error: release builds need a clean, tagged HEAD (packaged files: ${PACKAGED[*]})." >&2
+  echo "error: release builds need a clean, tagged HEAD (checked: ${PACKAGED[*]} packaging/agensi)." >&2
+  [ -z "$DIRTY" ] || printf '       uncommitted:\n%s\n' "$DIRTY" >&2
   echo "       Commit and tag first (git tag vX.Y.Z), or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
   exit 1
 fi

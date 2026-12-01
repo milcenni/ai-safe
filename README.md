@@ -55,11 +55,15 @@ ai-safe is published on [agensi.io](https://www.agensi.io/skills/ai-safe-setup) 
 **`ai-safe-setup`** skill. The skill contains ai-safe's complete source code and installer, so you do not
 need to clone anything.
 
-**1. Add the skill** (or connect your agent to Agensi's MCP server and pick `ai-safe-setup` there):
+**1. Add the skill** with its files. The installer and source code ship inside the skill folder, so
+loading only the skill's instructions (for example through an MCP connection) is not enough:
 
 ```bash
 mkdir -p ~/.claude/skills && curl -sL https://www.agensi.io/api/install/ai-safe-setup | tar xz -C ~/.claude/skills/
 ```
+
+Or download the zip from the skill's page and unzip it into `~/.claude/skills/`, so that
+`~/.claude/skills/ai-safe-setup/SKILL.md` exists.
 
 **2. Open your AI coding agent** in the project you want to protect (start a new session so the skill
 loads) and paste this prompt:

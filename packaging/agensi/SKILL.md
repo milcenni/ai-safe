@@ -29,26 +29,33 @@ not you.
   the purpose. Give the developer the command instead.
 - Never read `.env*` files, private keys, `~/.local/state/ai-safe/`, or credential stores
   (`~/.aws`, `~/.ssh`, `.npmrc`, `.netrc`, ...), including to "check" the setup.
-- Never edit files in `<skill-dir>` or in a downloaded source tree. Never create Git commits
-  for the user.
+- Never edit files in `<skill-dir>`. Never create Git commits for the user.
 - If a real credential enters your context at any point: stop, tell the user its type and
   where it came from, never repeat it, recommend rotating it, and wait for instructions.
 
 ## Procedure
 
-1. **Check prerequisites.** Run `uname -s`, `python3 --version`, `git --version` and
-   `curl --version`. If Python is older than 3.11 or a tool is missing, tell the user what to
-   install and stop.
+1. **Check prerequisites.** Run `uname -s`, `git --version` and `curl --version`. The
+   installer uses the first of `python3.13`, `python3.12`, `python3.11`, `python3` that is
+   3.11 or newer, so check all of them:
 
-2. **Locate and verify the source.**
-   - If `<skill-dir>/install.sh` exists, verify the folder:
+   ```bash
+   for p in python3.13 python3.12 python3.11 python3; do command -v "$p" >/dev/null && "$p" --version; done
+   ```
+
+   If none is 3.11 or newer, or Git or curl is missing, tell the user what to install and
+   stop.
+
+2. **Locate and verify the skill's files.**
+   - If `<skill-dir>/install.sh` exists, verify the folder in a subshell, so your working
+     directory does not change:
 
      ```bash
-     cd <skill-dir> && sha256sum -c --quiet SHA256SUMS     # macOS: shasum -a 256 -c --quiet SHA256SUMS
+     (cd <skill-dir> && sha256sum -c --quiet SHA256SUMS)    # macOS: shasum -a 256 -c --quiet SHA256SUMS
      ```
 
      If any file fails the check, stop and tell the user the skill folder was modified. Do
-     not install. Otherwise `<src>` is `<skill-dir>`.
+     not install.
    - If `install.sh` is not there (the instructions were loaded without the skill's files,
      for example through an MCP server), stop. The source code ships only inside this
      skill's files. Tell the user to download the `ai-safe-setup` skill from agensi.io into
@@ -79,20 +86,26 @@ not you.
    For PHP projects, also ask about the optional PHP tracing extra (`--php`: tree-sitter and
    tree-sitter-php from PyPI). If the user declines Gitleaks, add `--no-gitleaks`.
 
-6. **Run the installer.** Pass `--yes` only after the user agreed in step 5:
+   For a local install, also tell the user that `--yes` answers every installer question,
+   including adding `.ai-safe/` to the project's `.gitignore` (so the install is never
+   committed). If they do not want that, do not pass `--yes`: give them the command to run
+   in their own terminal instead, where the installer asks each question.
+
+6. **Run the installer.** Pass `--yes` only after the user agreed in step 5. Use absolute
+   paths for both the skill folder and the project:
 
    ```bash
-   bash <src>/install.sh --global --yes
-   bash <src>/install.sh --local /path/to/project --yes
+   bash <skill-dir>/install.sh --global --yes
+   bash <skill-dir>/install.sh --local /absolute/path/to/project --yes
    ```
 
    Add `--php` or `--no-gitleaks` as agreed. Use `--force` only if the user wants to
    reinstall over an existing installation.
 
 7. **Project settings (ask first).**
-   - Recommend adding `.ai-safe/` and `.claude/settings.local*.json` to the project's
-     `.gitignore`, and add them only after the user agrees. The local installer offers
-     `.ai-safe/` itself.
+   - Recommend adding `.claude/settings.local*.json` to the project's `.gitignore`, and add
+     it only after the user agrees. (`.ai-safe/` was handled in step 5 for local installs;
+     for a global install it is not needed.)
    - `scanner.scan_ignored` defaults to `true` (files ignored by `.gitignore` are scanned too).
      Change it in `ai-safe.yaml` only if the user asks, and keep
      `sanitization.include_ignored_files: false`. Do not open, list or read ignored files to
@@ -126,12 +139,12 @@ not you.
 On request, after confirming with the user:
 
 ```bash
-bash <src>/install.sh --uninstall --global
-bash <src>/install.sh --uninstall --local /path/to/project
+bash <skill-dir>/install.sh --uninstall --global
+bash <skill-dir>/install.sh --uninstall --local /absolute/path/to/project
 ```
 
 ## Failure conditions: stop and tell the user
-- Unsupported OS (not Linux/macOS), Python older than 3.11, or missing Git or curl.
+- Unsupported OS (not Linux/macOS), no Python 3.11 or newer, or missing Git or curl.
 - `SHA256SUMS` verification fails, or the skill's files (`install.sh`, `src/`) are missing.
 - The user does not consent to downloads (the installer then installs nothing).
 - `install.sh` exits with an error: show the error line, do not retry with different flags
