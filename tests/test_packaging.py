@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import os
+import re
+import secrets
+import shutil
 import subprocess
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 
+from ai_safe.detectors import BuiltinDetector
+from ai_safe.workspace import has_agent_markers
 from conftest import PROJECT_ROOT
 from test_install_sh import _project, _run_install
 
@@ -101,8 +110,20 @@ def test_split_build(tmp_path: Path) -> None:
     assert "incomplete" not in (work / "pip.log").read_text()
 
 
+def _dev_export(out: Path, tag: str = "v9.9.9") -> subprocess.CompletedProcess[str]:
+    """Source build.sh and export in development state, whatever tag HEAD has (or none)."""
+    script = (
+        '. "$1" && COMMIT="$(git -C "$SPLIT_ROOT" rev-parse HEAD)" && TAG="$2" '
+        '&& STATE="development build (working tree, not a release)" && export_split "$3"'
+    )
+    return subprocess.run(
+        ["bash", "-c", script, "_", str(SPLIT_BUILD), tag, str(out)],
+        capture_output=True, text=True, timeout=120,
+    )
+
+
 def test_split_dev_build_is_marked_and_not_publishable(tmp_path: Path) -> None:
-    res = _split_build(tmp_path)
+    res = _dev_export(tmp_path)
     assert res.returncode == 0, res.stderr
     for name in SPLIT_NAMES:
         lines = (tmp_path / name / "VERSION").read_text(encoding="utf-8").splitlines()
@@ -140,3 +161,299 @@ def test_split_build_refuses_dirty_working_copy(tmp_path: Path) -> None:
 def test_public_dir_is_ignored() -> None:
     res = subprocess.run(["git", "-C", str(PROJECT_ROOT), "check-ignore", "-q", "github-repo/ai-safe-core/x"])
     assert res.returncode == 0
+
+
+# --------------------------------------------------------------------------
+# packaging/agensi: the ai-safe-setup skill and its pinned fetch block
+# --------------------------------------------------------------------------
+
+AGENSI = PROJECT_ROOT / "packaging" / "agensi"
+RENDER = AGENSI / "render_skill.py"
+AGENSI_BUILD = AGENSI / "build.sh"
+PROJECT_BLOCK = AGENSI / "project-block.md"
+PLACEHOLDER = re.compile(r"@[A-Z_]+@")
+FETCH_BLOCK = re.compile(r"^```bash\n(# ai-safe fetch [^\n]*\n.*?)^```$", re.M | re.S)
+FULL_SKILLS = sorted(p.name for p in (AGENSI / "skills").iterdir())
+ZERO_SHA = "0" * 40
+
+
+def _render_module():
+    spec = importlib.util.spec_from_file_location("render_skill", RENDER)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    saved, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no __pycache__ in packaging/
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = saved
+    return mod
+
+
+def _fetch_block(skill: str) -> str:
+    blocks = FETCH_BLOCK.findall(skill)
+    assert len(blocks) == 1, "expected exactly one fetch block"
+    return blocks[0]
+
+
+def _bash_syntax_ok(script: str) -> None:
+    res = subprocess.run(["bash", "-n"], input=script, capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+
+def _fake_render_inputs(tag: str = "v9.9.9"):
+    repos = [(name, f"https://example.invalid/{name}.git", secrets.token_hex(20)) for name in SPLIT_NAMES]
+    sums = (
+        f"{secrets.token_hex(32)}  ai-safe-core/LICENSE\n"
+        f"{secrets.token_hex(32)}  ai-safe-installer/install.sh\n"
+    )
+    return tag, repos, sums
+
+
+def test_render_replaces_all_placeholders() -> None:
+    template = (AGENSI / "SKILL.md").read_text(encoding="utf-8")
+    assert BuiltinDetector().scan_text(template, "SKILL.md") == []
+    tag, repos, sums = _fake_render_inputs()
+    out = _render_module().render_skill(template, tag, repos, sums, PROJECT_BLOCK.read_text(encoding="utf-8"))
+    assert PLACEHOLDER.search(out) is None
+    for _, _, sha in repos:
+        assert out.count(sha) == 1
+    block = _fetch_block(out)
+    assert block.splitlines()[0] == f"# ai-safe fetch {tag}"
+    _bash_syntax_ok(block)
+    assert "<!-- ai-safe-project:begin -->" in out
+
+
+def test_render_rejects_unknown_placeholder() -> None:
+    template = "@RELEASE_TAG@\n@FETCH_BLOCK@\n@PROJECT_BLOCK@\n@NOPE@\n"
+    tag, repos, sums = _fake_render_inputs()
+    with pytest.raises(ValueError, match="NOPE"):
+        _render_module().render_skill(template, tag, repos, sums, PROJECT_BLOCK.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("bad", ["tag", "url_quote", "sha", "sums_order", "sums_repo", "sums_dotdot"])
+def test_render_rejects_bad_input(bad: str) -> None:
+    template = (AGENSI / "SKILL.md").read_text(encoding="utf-8")
+    tag, repos, sums = _fake_render_inputs()
+    h = secrets.token_hex(32)
+    if bad == "tag":
+        tag = "v1; rm -rf ~"
+    elif bad == "url_quote":
+        repos[0] = (repos[0][0], "https://example.invalid/x'.git", repos[0][2])
+    elif bad == "sha":
+        repos[0] = (repos[0][0], repos[0][1], "abc")
+    elif bad == "sums_order":
+        sums = "".join(reversed(sums.splitlines(keepends=True)))
+    elif bad == "sums_repo":
+        sums += f"{h}  other-repo/x.py\n"
+    elif bad == "sums_dotdot":
+        sums += f"{h}  ai-safe-installer/../x\n"
+    with pytest.raises(ValueError):
+        _render_module().render_skill(template, tag, repos, sums, PROJECT_BLOCK.read_text(encoding="utf-8"))
+
+
+def test_project_block_markers_unique() -> None:
+    text = PROJECT_BLOCK.read_text(encoding="utf-8")
+    assert text.startswith("<!-- ai-safe-project:begin -->\n")
+    assert text.endswith("<!-- ai-safe-project:end -->\n")
+    assert text.count("<!-- ai-safe-project:begin -->") == 1
+    assert text.count("<!-- ai-safe-project:end -->") == 1
+    assert has_agent_markers(text) is False
+    assert BuiltinDetector().scan_text(text, "x") == []
+    assert "rotation" in text
+    assert "Never repeat" in text
+    assert "```" not in text
+
+
+def _sums(export: Path) -> str:
+    files = sorted(
+        str(p.relative_to(export))
+        for name in SPLIT_NAMES
+        for p in (export / name).rglob("*")
+        if p.is_file() and ".git" not in p.relative_to(export).parts
+    )
+    return "".join(f"{hashlib.sha256((export / f).read_bytes()).hexdigest()}  {f}\n" for f in files)
+
+
+def _render_cli(tmp_path: Path, tag: str, repos: list[tuple[str, str, str]], sums: str) -> str:
+    sums_file = tmp_path / "sums.txt"
+    sums_file.write_text(sums)
+    cmd = [
+        sys.executable, "-I", str(RENDER), "--template", str(AGENSI / "SKILL.md"), "--tag", tag,
+        "--sums", str(sums_file), "--project-block", str(PROJECT_BLOCK),
+    ]
+    for repo in repos:
+        cmd += ["--repo", *repo]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr
+    return res.stdout
+
+
+def _path_without_sha256sum(tmp_path: Path) -> tuple[str, Path]:
+    """A PATH with every tool of the current one except sha256sum; shasum logs its use."""
+    bindir = tmp_path / "nosha"
+    bindir.mkdir()
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        d = Path(entry)
+        if not entry or not d.is_dir():
+            continue
+        for exe in d.iterdir():
+            link = bindir / exe.name
+            if exe.name in ("sha256sum", "shasum") or link.exists() or link.is_symlink():
+                continue
+            link.symlink_to(exe)
+    log = tmp_path / "shasum.log"
+    real = shutil.which("shasum")
+    shasum = bindir / "shasum"
+    shasum.write_text(f'#!/bin/sh\necho used >> "{log}"\nexec "{real}" "$@"\n')
+    shasum.chmod(0o755)
+    path = str(bindir)
+    assert shutil.which("sha256sum", path=path) is None
+    return path, log
+
+
+FETCH_FAILURES = {
+    "extra_file": "ai-safe-core: the files are not exactly the pinned file list",
+    "moved_tag": "ai-safe-core: the cloned commit is not the pinned commit",
+    "changed_file": "checksum mismatch in: ai-safe-core",
+}
+
+
+@pytest.mark.parametrize("case", ["ok", "extra_file", "moved_tag", "changed_file", "no_sha256sum"])
+def test_fetch_block_end_to_end(tmp_path: Path, case: str) -> None:
+    if case == "no_sha256sum" and shutil.which("shasum") is None:
+        pytest.skip("shasum is not installed")
+    tag = "v9.9.9"
+    export = tmp_path / "export"
+    res = _dev_export(export, tag)
+    assert res.returncode == 0, res.stderr
+    sums = _sums(export)
+
+    repos = []
+    for name in SPLIT_NAMES:
+        repo = export / name
+        _git(repo, "init", "-q")
+        if case == "extra_file" and name == "ai-safe-core":
+            (repo / "src" / "ai_safe" / "evil.py").write_text("print('not part of the release')\n")
+        if case == "changed_file" and name == "ai-safe-core":
+            with (repo / "src" / "ai_safe" / "cli.py").open("a") as f:
+                f.write("# not part of the release\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "release")
+        _git(repo, "tag", "-a", "-m", tag, tag)
+        repos.append((name, f"file://{repo}", _git(repo, "rev-parse", "HEAD").stdout.strip()))
+    skill = _render_cli(tmp_path, tag, repos, sums)
+    if case == "moved_tag":
+        core = export / "ai-safe-core"
+        _git(core, "commit", "-q", "--allow-empty", "-m", "moved")
+        _git(core, "tag", "-f", "-a", "-m", tag, tag)
+
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    block = tmp_path / "fetch.sh"
+    block.write_text(_fetch_block(skill))
+    env = {**os.environ, "TMPDIR": str(tmp)}
+    log = None
+    if case == "no_sha256sum":
+        env["PATH"], log = _path_without_sha256sum(tmp_path)
+    res = subprocess.run(["bash", str(block)], capture_output=True, text=True, env=env, timeout=120)
+
+    if case in FETCH_FAILURES:
+        assert res.returncode != 0
+        assert "AI_SAFE_SOURCE=" not in res.stdout
+        assert FETCH_FAILURES[case] in res.stderr
+        assert "not part of the release" not in res.stdout + res.stderr
+        assert list(tmp.iterdir()) == []
+        return
+
+    assert res.returncode == 0, res.stderr
+    last = res.stdout.strip().splitlines()[-1]
+    assert last.startswith("AI_SAFE_SOURCE=")
+    src = Path(last.split("=", 1)[1])
+    assert list(tmp.iterdir()) == [src]
+    assert sorted(p.name for p in src.iterdir()) == sorted(SPLIT_NAMES)
+    if log is not None:
+        assert log.read_text().strip(), "shasum was not used"
+
+    work = tmp_path / "work"
+    work.mkdir()
+    inst = _run_install(work, src / "ai-safe-installer", _project(work), [])
+    assert inst.returncode == 0, inst.stderr
+    pip_log = (work / "pip.log").read_text()
+    assert "complete" in pip_log and "incomplete" not in pip_log
+
+
+def test_agensi_dev_build(tmp_path: Path) -> None:
+    _require_tag()
+    out = tmp_path / "agensi"
+    env = {**os.environ, "AI_SAFE_ALLOW_DIRTY": "1", "AI_SAFE_AGENSI_OUT": str(out)}
+    res = subprocess.run(["bash", str(AGENSI_BUILD)], capture_output=True, text=True, env=env, timeout=180)
+    assert res.returncode == 0, res.stderr
+    assert "development build" in res.stderr
+
+    setup = out / "ai-safe-setup"
+    files = sorted(str(p.relative_to(setup)) for p in setup.rglob("*") if p.is_file())
+    assert files == ["README.md", "SKILL.md", "references/after-install.md"]
+    skill = (setup / "SKILL.md").read_text(encoding="utf-8")
+    assert PLACEHOLDER.search(skill) is None
+    assert skill.count(ZERO_SHA) == 3
+    block = _fetch_block(skill)
+    _bash_syntax_ok(block)
+    assert "ai-safe-core/src/ai_safe/cli.py" in block
+    assert "ai-safe-installer/install.sh" in block
+    assert "build: development" in (setup / "README.md").read_text(encoding="utf-8")
+
+    assert sorted(p.name for p in out.iterdir()) == sorted(
+        [*(f"{n}.zip" for n in ["ai-safe-setup", *FULL_SKILLS]), "ai-safe-setup", *FULL_SKILLS]
+    )
+    for name in FULL_SKILLS:
+        assert (out / name / "SKILL.md").read_bytes() == (AGENSI / "skills" / name / "SKILL.md").read_bytes()
+    for name in ["ai-safe-setup", *FULL_SKILLS]:
+        with zipfile.ZipFile(out / f"{name}.zip") as z:
+            names = z.namelist()
+        assert f"{name}/SKILL.md" in names
+        assert all(n.startswith(f"{name}/") for n in names)
+        assert not any(n.endswith(("SHA256SUMS", ".py", "install.sh")) for n in names)
+
+
+def _published_copy(tmp_path: Path, fresh: Path, name: str, tag: str, push_tag: bool) -> Path:
+    copy = tmp_path / "copies" / name
+    shutil.copytree(fresh / name, copy)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    _git(copy, "init", "-q")
+    _git(copy, "add", "-A")
+    _git(copy, "commit", "-q", "-m", "release")
+    _git(copy, "tag", "-a", "-m", tag, tag)
+    _git(copy, "remote", "add", "origin", f"file://{origin}")
+    _git(copy, "push", "-q", "origin", "HEAD:refs/heads/main")
+    if push_tag:
+        _git(copy, "push", "-q", "origin", tag)
+    return copy
+
+
+@pytest.mark.parametrize("case", ["ok", "tag_not_pushed", "untracked", "stale"])
+def test_agensi_release_checks(tmp_path: Path, case: str) -> None:
+    tag = "v9.9.9"
+    name = "ai-safe-installer"
+    fresh = tmp_path / "fresh"
+    assert _dev_export(fresh, tag).returncode == 0
+    copy = _published_copy(tmp_path, fresh, name, tag, push_tag=case != "tag_not_pushed")
+    if case == "untracked":
+        (copy / "notes.txt").write_text("local\n")
+    if case == "stale":
+        (copy / "README.md").write_text("older release\n")
+        _git(copy, "commit", "-q", "-am", "stale")
+        _git(copy, "tag", "-f", "-a", "-m", tag, tag)
+        _git(copy, "push", "-q", "-f", "origin", tag)
+    script = '. "$1" && TAG="$2" && verify_working_copy "$3" "$4" "$5"'
+    res = subprocess.run(
+        ["bash", "-c", script, "_", str(AGENSI_BUILD), tag, name, str(copy), str(fresh)],
+        capture_output=True, text=True, timeout=60,
+    )
+    if case == "ok":
+        assert res.returncode == 0, res.stderr
+        assert res.stdout.strip() == _git(copy, "rev-parse", "HEAD").stdout.strip()
+    else:
+        assert res.returncode != 0
+        assert name in res.stderr
+        assert res.stdout == ""

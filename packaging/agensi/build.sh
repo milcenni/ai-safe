@@ -1,90 +1,171 @@
 #!/usr/bin/env bash
-# Build the Agensi upload: dist/agensi/ai-safe-setup/ and dist/agensi/ai-safe-setup.zip
+# Build the Agensi upload in dist/agensi/:
 #
-# The zip holds one top-level folder (ai-safe-setup/) with SKILL.md at its root, the
-# ai-safe source, its installer and the six skills. Only Git-tracked files are copied,
-# so caches, virtual environments and local files never end up in the upload.
-# tests/, examples/ (demo credentials) and docs/ are excluded on purpose.
-set -euo pipefail
+#   ai-safe-setup/   SKILL.md (rendered by render_skill.py with each public repository's pinned
+#                    commit SHA and the SHA-256 checksum list), README.md, references/
+#   <name>/SKILL.md  the six full skills from packaging/agensi/skills/
+#   <folder>.zip     one zip per folder, with the folder at its top level
+#
+# No source code goes to Agensi. The setup skill tells the user's agent to clone the three
+# public repositories at the release tag and to check them against the pinned values.
+#
+# Release mode (the default) builds from the working copies in $PUBLIC_DIR/<name>
+# (packaging/release.conf), after packaging/split/build.sh exported them and the developer
+# committed, tagged and pushed them. Every working copy must:
+#   - be its own Git repository, with no uncommitted, untracked or ignored files;
+#   - have HEAD tagged with this repository's release tag;
+#   - equal a fresh export of this repository (so what was pushed is the current source);
+#   - have that tag on origin pointing at HEAD (git ls-remote: the build's only network call).
+# Any failed check stops the build and names the repository.
+#
+# AI_SAFE_ALLOW_DIRTY=1 builds a development package from a temporary export instead, with
+# forty zeros as commit SHAs (its fetch block always fails). Never upload it.
+# AI_SAFE_AGENSI_OUT overrides the output directory (default: dist/agensi).
+#
+# Sourceable: the tests source this file and call verify_working_copy. The main part runs only
+# when this file is executed.
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$HERE/../.." && pwd)"
-OUT="$ROOT/dist/agensi"
-PKG="$OUT/ai-safe-setup"
+AGENSI_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Defines SPLIT_ROOT, the release.conf settings, split_gate and export_split.
+# shellcheck source=../split/build.sh
+. "$AGENSI_HERE/../split/build.sh"
 
-cd "$ROOT"
-PACKAGED=(src skills install.sh pyproject.toml LICENSE SECURITY.md)
-diff -r skills src/ai_safe/skill_templates >/dev/null \
-  || { echo "error: skills/ and src/ai_safe/skill_templates/ differ" >&2; exit 1; }
+ZERO_SHA=0000000000000000000000000000000000000000
 
-# A release build comes from a clean, tagged commit, so the zip and VERSION identify
-# exactly which source was shipped. The tag can stay local (the repository may be private).
-# AI_SAFE_ALLOW_DIRTY=1 builds a local test package from the working tree instead.
-COMMIT="$(git rev-parse HEAD)"
-# Clean = no modified, staged or untracked files in the packaged paths or in packaging/agensi/
-# (SKILL.md, README.md and references/ are copied from there).
-DIRTY="$(git status --porcelain -- "${PACKAGED[@]}" packaging/agensi)"
-if TAG="$(git describe --tags --exact-match HEAD 2>/dev/null)" && [ -z "$DIRTY" ]; then
-  STATE="release"
-elif [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
-  TAG="$(git describe --tags --abbrev=0 2>/dev/null)" || { echo "error: no release tag found" >&2; exit 1; }
-  STATE="development build (working tree, not a release)"
-  echo "warning: development build - do not upload this package" >&2
-else
-  echo "error: release builds need a clean, tagged HEAD (checked: ${PACKAGED[*]} packaging/agensi)." >&2
-  [ -z "$DIRTY" ] || printf '       uncommitted:\n%s\n' "$DIRTY" >&2
-  echo "       Commit and tag first (git tag vX.Y.Z), or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
-  exit 1
-fi
-PKG_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+# verify_working_copy <name> <copy> <fresh_export_dir>
+# Release checks for one public working copy (see above). Needs TAG. Prints HEAD's SHA.
+verify_working_copy() (
+  set -euo pipefail
+  name="$1" copy="$2" fresh="$3"
+  die() { echo "error: $name: $*" >&2; exit 1; }
+  : "${TAG:?verify_working_copy: TAG is not set}"
 
-rm -rf "$OUT"
-mkdir -p "$PKG"
+  [ -d "$copy" ] || die "$copy is missing (run packaging/split/build.sh first)"
+  top="$(git -C "$copy" rev-parse --show-toplevel 2>/dev/null)" || die "$copy is not a Git repository"
+  # Without its own .git, git would find this (private) repository instead.
+  [ "$top" = "$(cd "$copy" && pwd -P)" ] || die "$copy is not its own Git repository"
+  status="$(git -C "$copy" status --porcelain --ignored)" || die "cannot read the Git status of $copy"
+  [ -z "$status" ] || die "the working copy has uncommitted, untracked or ignored files - commit or remove them"
+  head="$(git -C "$copy" rev-parse --verify HEAD)" || die "the working copy has no commit"
+  tagged="$(git -C "$copy" rev-parse -q --verify "refs/tags/$TAG^{commit}")" || die "tag $TAG is missing - tag HEAD"
+  [ "$tagged" = "$head" ] || die "tag $TAG does not point at HEAD"
+  links="$(find "$copy" -path "$copy/.git" -prune -o -type l -print)"
+  [ -z "$links" ] || die "the working copy contains symlinks"
+  diff -r --exclude=.git "$fresh/$name" "$copy" >/dev/null \
+    || die "the working copy differs from a fresh export of this repository - run packaging/split/build.sh, then commit, tag and push"
+  remote="$(git -C "$copy" ls-remote origin "refs/tags/$TAG^{}" "refs/tags/$TAG")" \
+    || die "git ls-remote origin failed"
+  pushed="$(printf '%s\n' "$remote" | awk -v r="refs/tags/$TAG^{}" '$2 == r { print $1 }')"
+  [ -n "$pushed" ] || pushed="$(printf '%s\n' "$remote" | awk -v r="refs/tags/$TAG" '$2 == r { print $1 }')"
+  [ "$pushed" = "$head" ] || die "tag $TAG on origin does not point at HEAD - push it (git push origin $TAG)"
+  echo "$head"
+)
 
-# Repository files (tracked only)
-git ls-files -z -- "${PACKAGED[@]}" | xargs -0 -I{} cp --parents {} "$PKG/"
-chmod 0755 "$PKG/install.sh"
+# sha256_lines <base> <name>...: sha256sum lines (<sha256>  <name>/<path>) for the regular files
+# under <base>/<name>, without .git, sorted by path in the C locale.
+sha256_lines() (
+  set -euo pipefail
+  base="$1"
+  shift
+  if command -v sha256sum >/dev/null 2>&1; then tool=(sha256sum)
+  elif command -v shasum >/dev/null 2>&1; then tool=(shasum -a 256)
+  else echo "error: neither sha256sum nor shasum is installed" >&2; exit 1
+  fi
+  cd "$base"
+  for name in "$@"; do
+    find "$name" -path "$name/.git" -prune -o -type f -print
+  done | LC_ALL=C sort | while IFS= read -r f; do "${tool[@]}" "$f"; done
+)
 
-# Skill-specific files (SKILL.md names the release tag)
-sed "s/@RELEASE_TAG@/$TAG/g" "$HERE/SKILL.md" > "$PKG/SKILL.md"
-cp "$HERE/README.md" "$PKG/"
-mkdir -p "$PKG/references"
-cp "$HERE/references/"*.md "$PKG/references/"
-! grep -rq '@RELEASE_TAG@' "$PKG" || { echo "error: unreplaced @RELEASE_TAG@" >&2; exit 1; }
+agensi_main() {
+  set -euo pipefail
+  [ $# -eq 0 ] || { echo "usage: packaging/agensi/build.sh (no arguments)" >&2; exit 2; }
+  local out="${AI_SAFE_AGENSI_OUT:-$SPLIT_ROOT/dist/agensi}"
+  local names=("$REPO_CORE" "$REPO_STUB" "$REPO_INSTALLER")
+  local repo_args=() base sha name version build skills=() d
 
-cat > "$PKG/VERSION" <<EOF
-ai-safe $PKG_VERSION
-release: $TAG
-commit: $COMMIT
-build: $STATE
-EOF
+  split_gate packaging/agensi
+  if [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
+    # Always marked, even from a clean, tagged HEAD: no working copies are checked.
+    STATE="development build (working tree, not a release)"
+    echo "warning: development build - do not upload this package" >&2
+  fi
+  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SPLIT_ROOT/pyproject.toml")"
 
-# Checksums of every file, so the agent (or the user) can verify the folder before installing
-(cd "$PKG" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort \
-  | while IFS= read -r f; do sha256sum "$f"; done > SHA256SUMS)
+  stage="$(mktemp -d)"
+  trap 'rm -rf "$stage"' EXIT
+  export_split "$stage/export" >/dev/null
 
-# Sanity checks
-[ -z "$(find "$PKG" -type l)" ] || { echo "error: symlinks in package" >&2; exit 1; }
-nonascii="$(find "$PKG" -type f -exec file --mime-encoding {} + | grep -vE ':[[:space:]]+(us-ascii|utf-8)$' || true)"
-[ -z "$nonascii" ] || { echo "error: non-text files:" >&2; echo "$nonascii" >&2; exit 1; }
+  if [ "$STATE" = release ]; then
+    base="$SPLIT_ROOT/$PUBLIC_DIR"
+    for name in "${names[@]}"; do
+      sha="$(verify_working_copy "$name" "$base/$name" "$stage/export")"
+      repo_args+=(--repo "$name" "https://github.com/$GITHUB_OWNER/$name.git" "$sha")
+    done
+    build="release"
+  else
+    base="$stage/export"
+    for name in "${names[@]}"; do
+      repo_args+=(--repo "$name" "https://github.com/$GITHUB_OWNER/$name.git" "$ZERO_SHA")
+    done
+    build="development (not for upload; the commit SHAs are zeros)"
+  fi
+  sha256_lines "$base" "${names[@]}" > "$stage/sums"
 
-# Zip with Python (no dependency on the zip tool); keeps Unix modes such as install.sh's +x.
-python3 -I - "$OUT" <<'PY'
+  # Every stub in skills/ needs its full skill.
+  for d in "$SPLIT_ROOT"/skills/*/; do
+    d="$(basename "$d")"
+    [ -f "$AGENSI_HERE/skills/$d/SKILL.md" ] || { echo "error: packaging/agensi/skills/$d/SKILL.md is missing" >&2; exit 1; }
+    skills+=("$d")
+  done
+
+  rm -rf "$out"
+  mkdir -p "$out/ai-safe-setup/references"
+  python3 -I "$AGENSI_HERE/render_skill.py" --template "$AGENSI_HERE/SKILL.md" --tag "$TAG" \
+    --sums "$stage/sums" --project-block "$AGENSI_HERE/project-block.md" "${repo_args[@]}" \
+    > "$out/ai-safe-setup/SKILL.md"
+  { cat "$AGENSI_HERE/README.md"
+    printf '\n---\n\nai-safe %s - release: %s - build: %s\n' "$version" "$TAG" "$build"
+  } > "$out/ai-safe-setup/README.md"
+  cp "$AGENSI_HERE/references/"*.md "$out/ai-safe-setup/references/"
+  for d in "${skills[@]}"; do
+    mkdir -p "$out/$d"
+    cp "$AGENSI_HERE/skills/$d/SKILL.md" "$out/$d/SKILL.md"
+  done
+
+  # Sanity checks
+  [ -z "$(find "$out" -type l)" ] || { echo "error: symlinks in the package" >&2; exit 1; }
+  nonascii="$(find "$out" -type f -exec file --mime-encoding {} + | grep -vE ':[[:space:]]+(us-ascii|utf-8)$' || true)"
+  [ -z "$nonascii" ] || { echo "error: non-text files:" >&2; echo "$nonascii" >&2; exit 1; }
+
+  # Zip with Python (no dependency on the zip tool), one zip per folder.
+  python3 -I - "$out" ai-safe-setup "${skills[@]}" <<'PY'
 import os, sys, zipfile
-out = sys.argv[1]
-with zipfile.ZipFile(os.path.join(out, "ai-safe-setup.zip"), "w", zipfile.ZIP_DEFLATED) as z:
-    for dirpath, dirnames, filenames in os.walk(os.path.join(out, "ai-safe-setup")):
-        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
-        for name in sorted(filenames):
-            if name in (".DS_Store", "Thumbs.db"):
-                continue
-            path = os.path.join(dirpath, name)
-            info = zipfile.ZipInfo.from_file(path, os.path.relpath(path, out))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            with open(path, "rb") as f:
-                z.writestr(info, f.read())
+out, folders = sys.argv[1], sys.argv[2:]
+for folder in folders:
+    with zipfile.ZipFile(os.path.join(out, folder + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        for dirpath, dirnames, filenames in os.walk(os.path.join(out, folder)):
+            dirnames.sort()
+            for name in sorted(filenames):
+                if name in (".DS_Store", "Thumbs.db"):
+                    continue
+                path = os.path.join(dirpath, name)
+                info = zipfile.ZipInfo.from_file(path, os.path.relpath(path, out))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with open(path, "rb") as f:
+                    z.writestr(info, f.read())
 PY
 
-echo "files: $(find "$PKG" -type f | wc -l)"
-echo "size:  $(du -sh "$OUT/ai-safe-setup.zip" | cut -f1)"
-echo "zip:   $OUT/ai-safe-setup.zip"
+  echo "release: $TAG (ai-safe $version), build: $build"
+  for d in ai-safe-setup "${skills[@]}"; do
+    echo "zip:     $out/$d.zip"
+  done
+  if [ "$STATE" != release ]; then
+    echo
+    echo "DEVELOPMENT BUILD - do not upload. Its fetch block pins zero SHAs and always fails."
+  fi
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  agensi_main "$@"
+fi
