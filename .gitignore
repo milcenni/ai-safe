@@ -13,3 +13,6 @@ dist/
 specs/
 docs/superpowers/
 docs/video/
+
+# public repository working copies (each has its own .git) - exported by packaging/split/build.sh
+github-repo/
