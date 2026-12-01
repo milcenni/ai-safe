@@ -15,6 +15,9 @@
 #                    includes and constants only
 #
 # Nothing is installed system-wide and no sudo is used. Supported: Linux and macOS (x64/arm64).
+#
+# Source layouts: run from the ai-safe monorepo (src/ and skills/ next to this script), or from
+# ai-safe-installer with ai-safe-core and ai-safe-skills-stub cloned next to it.
 set -euo pipefail
 
 GITLEAKS_VERSION="8.21.2"
@@ -35,7 +38,7 @@ say()  { printf '\033[1;36m[ai-safe]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ai-safe] warning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[ai-safe] error:\033[0m %s\n' "$*" >&2; exit 1; }
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -106,6 +109,24 @@ if [ "$UNINSTALL" -eq 1 ]; then
   exit 0
 fi
 
+# -------------------------------------------------------------- source ----
+if [ -f "$SRC_DIR/src/ai_safe/cli.py" ]; then
+  CORE_DIR="$SRC_DIR"
+  STUB_DIR="$SRC_DIR/skills"
+else
+  PARENT_DIR="$(cd "$SRC_DIR/.." && pwd)"
+  CORE_DIR="$PARENT_DIR/ai-safe-core"
+  STUB_DIR="$PARENT_DIR/ai-safe-skills-stub"
+  if [ ! -f "$CORE_DIR/src/ai_safe/cli.py" ] && [ ! -d "$STUB_DIR" ]; then
+    die "ai-safe source not found: expected src/ here, or ai-safe-core and ai-safe-skills-stub next to $SRC_DIR"
+  fi
+  [ -f "$CORE_DIR/src/ai_safe/cli.py" ] || die "ai-safe source not found: ai-safe-core is missing next to $SRC_DIR"
+  [ -d "$STUB_DIR" ] || die "ai-safe source not found: ai-safe-skills-stub is missing next to $SRC_DIR"
+fi
+for s in "${SKILLS[@]}"; do
+  [ -f "$STUB_DIR/$s/SKILL.md" ] || die "ai-safe source incomplete: $STUB_DIR/$s/SKILL.md is missing"
+done
+
 # -------------------------------------------------------- prerequisites ----
 case "$(uname -s)" in
   Linux) OS=linux ;; Darwin) OS=darwin ;; *) die "unsupported OS: $(uname -s) (Linux/macOS only)" ;;
@@ -146,9 +167,13 @@ rm -rf "$VENV"
 # Build from a temporary copy: pip builds setuptools projects in place, and the source tree
 # may be read-only or shared (for example when ai-safe is installed from a skill folder).
 BUILD_SRC="$(mktemp -d)"
-cp -R "$SRC_DIR/pyproject.toml" "$SRC_DIR/README.md" "$SRC_DIR/src" "$BUILD_SRC/"
-[ -f "$SRC_DIR/LICENSE" ] && cp "$SRC_DIR/LICENSE" "$BUILD_SRC/"
+cp -R "$CORE_DIR/pyproject.toml" "$CORE_DIR/README.md" "$CORE_DIR/src" "$BUILD_SRC/"
+[ -f "$CORE_DIR/LICENSE" ] && cp "$CORE_DIR/LICENSE" "$BUILD_SRC/"
 chmod -R u+w "$BUILD_SRC"   # the copy keeps a read-only source's modes; the build writes into it
+for s in "${SKILLS[@]}"; do   # the package ships the skills as templates (split layout: from the stub repo)
+  mkdir -p "$BUILD_SRC/src/ai_safe/skill_templates/$s"
+  cp "$STUB_DIR/$s/SKILL.md" "$BUILD_SRC/src/ai_safe/skill_templates/$s/SKILL.md"
+done
 if [ "$WITH_PHP" = 1 ]; then
   "$VENV/bin/python" -m pip install --quiet "$BUILD_SRC[php]"
 else
@@ -204,12 +229,12 @@ chmod 0755 "$WRAPPER"
 
 # -------------------------------------------------------------- skills ----
 for s in "${SKILLS[@]}"; do
-  if [ -e "$SKILLS_ROOT/.claude/skills/$s" ] && [ "$FORCE" -ne 1 ] && ! cmp -s "$SRC_DIR/skills/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"; then
+  if [ -e "$SKILLS_ROOT/.claude/skills/$s" ] && [ "$FORCE" -ne 1 ] && ! cmp -s "$STUB_DIR/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"; then
     warn "skill $s exists and differs - keeping yours (use --force to overwrite)"
     continue
   fi
   mkdir -p "$SKILLS_ROOT/.claude/skills/$s"
-  install -m 0644 "$SRC_DIR/skills/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"
+  install -m 0644 "$STUB_DIR/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"
 done
 say "skills installed in $SKILLS_ROOT/.claude/skills/"
 
