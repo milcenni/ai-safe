@@ -27,6 +27,10 @@ FORCE=0
 UNINSTALL=0
 WITH_PHP=0
 
+BUILD_SRC=""
+TMP=""
+trap 'rm -rf ${BUILD_SRC:+"$BUILD_SRC"} ${TMP:+"$TMP"}' EXIT
+
 say()  { printf '\033[1;36m[ai-safe]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ai-safe] warning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[ai-safe] error:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -139,10 +143,16 @@ chmod 700 "$DATA_DIR"
 rm -rf "$VENV"
 "$PY" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --quiet --upgrade pip
+# Build from a temporary copy: pip builds setuptools projects in place, and the source tree
+# may be read-only or shared (for example when ai-safe is installed from a skill folder).
+BUILD_SRC="$(mktemp -d)"
+cp -R "$SRC_DIR/pyproject.toml" "$SRC_DIR/README.md" "$SRC_DIR/src" "$BUILD_SRC/"
+[ -f "$SRC_DIR/LICENSE" ] && cp "$SRC_DIR/LICENSE" "$BUILD_SRC/"
+chmod -R u+w "$BUILD_SRC"   # the copy keeps a read-only source's modes; the build writes into it
 if [ "$WITH_PHP" = 1 ]; then
-  "$VENV/bin/python" -m pip install --quiet "$SRC_DIR[php]"
+  "$VENV/bin/python" -m pip install --quiet "$BUILD_SRC[php]"
 else
-  "$VENV/bin/python" -m pip install --quiet "$SRC_DIR"
+  "$VENV/bin/python" -m pip install --quiet "$BUILD_SRC"
 fi
 say "installed ai-safe into $VENV"
 
@@ -158,7 +168,7 @@ if command -v gitleaks >/dev/null 2>&1 && version_ok "$(command -v gitleaks)"; t
   say "using existing gitleaks: $GITLEAKS_BIN ($("$GITLEAKS_BIN" version))"
 elif [ "$WITH_GITLEAKS" -eq 1 ]; then
   if confirm "Download gitleaks v$GITLEAKS_VERSION ($OS/$ARCH) from github.com/gitleaks/gitleaks and verify its SHA-256 checksum?"; then
-    TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+    TMP="$(mktemp -d)"
     base="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION"
     tarball="gitleaks_${GITLEAKS_VERSION}_${OS}_${ARCH}.tar.gz"
     curl -fsSL -o "$TMP/$tarball" "$base/$tarball" || die "download failed: $tarball"
