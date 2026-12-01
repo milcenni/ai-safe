@@ -57,7 +57,8 @@ Credentials in code:
   never "fix" it by defining the variable, adding a default value or an `.env` entry.
 - Infrastructure placeholders (`${AI_SAFE_HOST_...}`, `${AI_SAFE_IP_...}` and the like) and
   pseudonymised hosts: reuse an existing one where the same host is meant; never invent,
-  resolve or guess one. User names, account IDs and renamed identifiers: never guess,
+  resolve or guess one, and in new code read hosts from configuration or environment variables
+  instead of hardcoding them. User names, account IDs and renamed identifiers: never guess,
   reconstruct or ask for the originals.
 - If a credential or config value is missing, do not invent one: report it as a
   placeholder requirement (name, used by, how it is read, purpose).

@@ -269,6 +269,32 @@ def test_full_skills_complete(name):
     assert SKILL_FRONTMATTER.match(skill_template(name)).group(0) == m.group(0)
 
 
+def _section_bullets(text, heading):
+    """The ``- `` bullets (with wrapped continuation lines) of the first section whose heading matches."""
+    m = re.search(r"^## " + heading + r"[^\n]*\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    assert m, heading
+    bullets, current = [], None
+    for line in m.group(1).splitlines():
+        if line.startswith("- "):
+            current = [line[2:]]
+            bullets.append(current)
+        elif current is not None and line.startswith(" ") and line.strip():
+            current.append(line)
+        else:
+            current = None
+    return [" ".join(" ".join(b).split()) for b in bullets]
+
+
+@pytest.mark.parametrize("name", SKILL_NAMES)
+def test_stub_keeps_full_skill_boundaries(name):
+    full = (PROJECT_ROOT / "packaging" / "agensi" / "skills" / name / "SKILL.md").read_text()
+    stub = " ".join(skill_template(name).split())
+    bullets = _section_bullets(full, r"(?:2\. )?Execution boundaries") + _section_bullets(full, "Failure conditions")
+    assert bullets
+    for bullet in bullets:
+        assert bullet in stub, (name, bullet)
+
+
 def test_main_skill_covers_required_rules():
     t = skill_template("ai-safe").lower()
     for phrase in (".ai-safe-workspace.json", "never request", "parent directories", "outside this workspace",
