@@ -46,44 +46,32 @@ Developer repo → discovery → classification → sanitization → AI workspac
 15. [Recovery and cleanup](#recovery-and-cleanup)
 16. [Example workflow](#example-workflow)
 17. [Development and tests](#development-and-tests)
+18. [Licence](#licence)
 
 ---
 
 ## Quick Start: ask your AI to install
 
-ai-safe is published on [agensi.io](https://www.agensi.io/skills/ai-safe-setup) as the free
-**`ai-safe-setup`** skill. The skill contains ai-safe's complete source code and installer, so you do not
-need to clone anything.
+ai-safe is published on [agensi.io](https://www.agensi.io/skills/ai-safe-setup) as the
+**`ai-safe-setup`** skill. The skill holds no source code. It tells your AI agent to clone ai-safe's three
+public GitHub repositories (`ai-safe-core`, `ai-safe-installer` and `ai-safe-skills-stub`) at a release
+tag into a temporary directory, and to check them against the commit SHAs, the file list and the SHA-256
+checksums pinned in the skill before anything is installed.
 
-**1. Add the skill** (or connect your agent to Agensi's MCP server and pick `ai-safe-setup` there):
+**1. Connect the Agensi MCP** to your AI coding agent (see agensi.io). Your agent loads `ai-safe-setup`
+through it; you do not download or unzip anything.
 
-```bash
-mkdir -p ~/.claude/skills && curl -sL https://www.agensi.io/api/install/ai-safe-setup | tar xz -C ~/.claude/skills/
-```
+**2. Open your AI coding agent** in the project you want to protect and paste this prompt:
 
-**2. Open your AI coding agent** in the project you want to protect (start a new session so the skill
-loads) and paste this prompt:
-
-> Install ai-safe for me with the ai-safe-setup skill and follow its instructions step by step.
+> Install ai-safe for me with the ai-safe-setup skill from Agensi and follow its instructions step by step.
 > Ask me whether to install globally or locally into this project. If this project is not a Git
 > repository, initialise Git first. Add `.ai-safe/` and `.claude/settings.local*.json` to .gitignore. Ask
 > me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
-> (`--php`). Install only from the skill's own files: if they are not available, stop and ask me.
+> (`--php`). Install only from the repositories pinned in the skill: if a check fails, stop and ask me.
 
-The skill verifies its files (`SHA256SUMS`) and asks before every download. Then run `ai-safe start`
-and `ai-safe open` yourself in a normal terminal.
-
-<details>
-<summary>Without Agensi: install from GitHub</summary>
-
-> Install ai-safe for me from https://github.com/milcenni/ai-safe. Clone it to `~/.local/src/ai-safe`
-> (or run `git pull` there if it already exists), read its `AGENTS.md`, and follow section 2 step by step.
-> Ask me whether to install globally or locally into this project. If this project is not a Git
-> repository, initialise Git first. Add `.ai-safe/` and `.claude/settings.local*.json` to .gitignore. Ask
-> me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
-> (`--php`). Install only from that URL: if it is not reachable, stop and ask me.
-
-</details>
+The skill asks before cloning and before every download, stops on any failed check, and deletes the
+temporary directory when it is done. It also installs six short companion skills, which load their full
+instructions from Agensi. Then run `ai-safe start` and `ai-safe open` yourself in a normal terminal.
 
 Those two commands are yours, not the agent's: `start` reads your real repository, and `open` starts the AI
 session on the verified workspace. Inside the workspace the AI works freely. When you want the latest
@@ -268,8 +256,12 @@ flowchart LR
 
 Requirements: Python 3.11+ (3.12+ recommended), Git, and [Gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or later.
 
+Users install through the `ai-safe-setup` skill (see
+[Quick Start](#quick-start-ask-your-ai-to-install)). The skill runs `install.sh` from a verified clone of
+the three public repositories. This repository is the private development repository; run `install.sh`
+from a checkout of it only for development:
+
 ```bash
-git clone https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
 ./install.sh --global                      # per-user: ~/.local/bin/ai-safe + ~/.claude/skills
 ./install.sh --local /path/to/your/project # or: inside one project (.ai-safe/ + .claude/skills)
 ./install.sh --global --php                # PHP projects: add function tracing (tree-sitter)
@@ -280,10 +272,11 @@ release, whose SHA-256 is verified. It uses no sudo and adds `.ai-safe/` to the 
 It builds from a temporary copy of the source, so it never writes into the directory it runs from.
 `--uninstall` reverses it. AI agents should follow [AGENTS.md](AGENTS.md).
 
-The same installer ships inside the `ai-safe-setup` skill on agensi.io (see
-[Quick Start](#quick-start-ask-your-ai-to-install)). Maintainers build that package with
-`packaging/agensi/build.sh` from a clean, tagged commit. It writes `dist/agensi/ai-safe-setup.zip`
-with `VERSION` and `SHA256SUMS`.
+`install.sh` works from this repository (`src/` and `skills/` next to it) or from `ai-safe-installer`
+with `ai-safe-core` and `ai-safe-skills-stub` cloned next to it. Maintainers export those three public
+repositories with `packaging/split/build.sh` and build the Agensi upload with `packaging/agensi/build.sh`;
+[packaging/RELEASE.md](packaging/RELEASE.md) lists the release steps. The Agensi package holds no source
+code, only the setup skill (with the pinned commit SHAs and checksums) and the six full skills.
 
 Manual installation (development):
 
@@ -414,10 +407,11 @@ secret values.
 
 `ai-safe start` writes the following into the workspace:
 
-- `.claude/skills/ai-safe/SKILL.md`: the operating rules. Confirm the workspace marker; never request,
-  guess or recover credentials; never read parent directories or anything outside the workspace; use
-  environment variables; never hardcode credentials; never touch `.env`; run `ai-safe verify` and
-  `ai-safe review` after implementing; report missing configuration as a placeholder requirement.
+- `.claude/skills/ai-safe/SKILL.md`: a short stub of the operating rules. It keeps the boundaries on
+  disk (confirm the workspace marker; never request, guess or recover credentials; never read parent
+  directories or anything outside the workspace; never hardcode credentials; never touch `.env`; run
+  `ai-safe verify` and `ai-safe review` after implementing) and loads the full instructions from Agensi
+  (`get_skill ai-safe`). If that fails, the agent keeps to the boundaries on disk only.
 - `.claude/rules/ai-safe.md`: a short rules file (about 20 lines) that Claude Code loads at the start of
   every session, unlike a skill, which loads only when the agent invokes it. It holds the credential
   exposure rule (stop, report type and location only, recommend rotation, wait for your decision), a
@@ -433,15 +427,16 @@ secret values.
   any other file (for example after the AI renamed `AGENTS.md`) is blocked (`agent-block-copied`, ERROR).
 - `verify` warns (`agent-rules-modified`) when the rules file or the `AGENTS.md` block is missing or
   modified. Turn both off with `workspace.generate_agent_rules: false`.
-- `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`: reusable skills.
-  Each documents purpose, execution boundaries, expected inputs, outputs and failure conditions.
+- `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`: stubs of the
+  reusable skills. Each keeps its execution boundaries and failure conditions on disk and loads the full
+  instructions from Agensi.
 - `.claude/settings.json`: `permissions.deny` rules for `.env*`, the marker, the ai-safe state directory,
   `git push`, `ai-safe integrate` and `ai-safe cleanup`, merged with the allowlisted parts of your team's
   `.claude/settings.json` (see [Configuration](#configuration)). The original repository path is
   deliberately not written into the workspace.
 - `AI_SAFE_PLACEHOLDERS.md`: placeholder names, categories and files. No values.
 
-The same skills are in [`skills/`](skills/). Install them anywhere with `ai-safe skills install <dir>`.
+The same stubs are in [`skills/`](skills/). Install them anywhere with `ai-safe skills install <dir>`.
 
 **Skills are instructions, not a security boundary.** A prompt-injected agent can ignore them. Enforce
 isolation with the operating system:
@@ -958,3 +953,10 @@ pytest -q                          # gitleaks tests run if gitleaks is installed
 All test credentials are synthetic: random credential-shaped strings generated at test time. The suite
 covers every scenario in the specification. See [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for the latest
 run and [SECURITY.md](SECURITY.md) for the threat model and review notes.
+
+---
+
+## Licence
+
+Proprietary, see [LICENSE](LICENSE). Versions released before v1.0.4 under the MIT License remain under
+that licence.

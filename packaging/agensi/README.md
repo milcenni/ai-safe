@@ -2,11 +2,12 @@
 
 Keep real credentials and Git history away from AI coding agents.
 
-This skill contains the complete **ai-safe** command-line tool (MIT license) and its installer.
-Ask your agent to "install ai-safe". It checks the prerequisites, verifies the skill's files,
-asks you where to install, and asks before downloading anything. It then installs ai-safe
-with six companion skills and hands over to you. The installer never writes into the skill
-folder.
+This skill installs the **ai-safe** command-line tool. Ask your agent to "install ai-safe". It
+checks the prerequisites and asks for your consent. It then clones ai-safe's three public
+repositories from GitHub into a temporary directory and verifies them against values pinned
+in this skill. It asks you where to install and asks before downloading anything else. Finally
+it installs ai-safe with six companion skills, deletes the temporary directory and hands over
+to you.
 
 ## What ai-safe does
 
@@ -22,18 +23,34 @@ passwords in old commits. ai-safe gives the agent a **sanitized workspace** inst
 - **Review and integrate:** checks the AI's changes for hardcoded credentials and placeholder
   misuse, and applies them to your repository only after you type an approval.
 
+## How the installation is verified
+
+The skill contains no source code. Its fetch block:
+
+1. clones `ai-safe-core`, `ai-safe-installer` and `ai-safe-skills-stub` at the release tag
+   into one new temporary directory;
+2. requires each repository's commit to equal the commit SHA pinned in this skill, so a moved
+   tag or a changed repository is refused;
+3. requires the files to be exactly the pinned file list, so an added file is refused;
+4. checks the SHA-256 checksum of every file against the list pinned in this skill.
+
+Any failed check stops the installation and removes the temporary directory. The pinned values
+reach your agent through Agensi, a different channel from GitHub, so changing a GitHub
+repository alone is detected. The agent never writes the skill to disk.
+
 ## Requirements
 
 - Linux or macOS (x64 or arm64)
 - Python 3.11+ (3.12+ recommended), Git, curl
-- Network access to PyPI (Python dependencies) and GitHub (official Gitleaks release,
-  checksum-verified), but only after you agree
+- Network access to GitHub (the three repositories and the official Gitleaks release,
+  checksum-verified) and PyPI (Python dependencies), but only after you agree
 - No sudo. Nothing is installed system-wide.
 
 ## Usage
 
-1. Install this skill, then ask your agent: *"install ai-safe"*.
-2. Answer its questions: global or local install, consent to download, optional PHP extra.
+1. Ask your agent, with the Agensi MCP connected: *"install ai-safe"*.
+2. Answer its questions: consent to clone, global or local install, consent to download,
+   optional PHP extra, and whether to add the ai-safe block to your project's `AGENTS.md`.
 3. In a normal terminal, inside the repository you want to protect:
 
    ```bash
@@ -58,17 +75,13 @@ The full workflow (integrate, resync, cleanup) is in `references/after-install.m
 
 | Path | Purpose |
 |---|---|
-| `SKILL.md` | Agent instructions for installing ai-safe |
-| `install.sh` | Installer (venv, Python dependencies, Gitleaks, skills) |
-| `src/ai_safe/` | ai-safe source code |
-| `skills/` | The six skills the installer adds |
+| `SKILL.md` | Agent instructions: prerequisites, the pinned fetch block (release tag, commit SHAs, file list and checksums), installation, project block, hand-over |
+| `README.md` | This file |
 | `references/after-install.md` | Developer workflow after installation |
-| `SECURITY.md` | Threat model and security notes |
-| `VERSION` | Release tag and commit this package was built from |
-| `SHA256SUMS` | Checksums of every file. The agent verifies them before installing. |
 
-To check the folder yourself: `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
+The six companion skills (`ai-safe`, `ai-safe-scan`, `ai-safe-sanitize`, `ai-safe-review`,
+`ai-safe-integrate`, `ai-safe-security-audit`) are separate skills on Agensi. The installer
+writes only short stubs of them to disk, which load the full instructions through the Agensi
+MCP.
 
-The installer needs this skill's files on disk. If your agent loads only the instructions
-(for example through an MCP server), it asks you to download the skill from agensi.io first.
-Questions and issues: use the skill's page on agensi.io.
+Licence: proprietary, see `LICENSE` in each public repository.
