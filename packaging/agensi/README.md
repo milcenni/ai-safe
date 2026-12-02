@@ -78,10 +78,11 @@ The full workflow (integrate, resync, cleanup) is in `references/after-install.m
 | `SKILL.md` | Agent instructions: prerequisites, the pinned fetch block (release tag, commit SHAs, file list and checksums), installation, project block, hand-over |
 | `README.md` | This file |
 | `references/after-install.md` | Developer workflow after installation |
+| `skills/<name>/SKILL.md` | Full instructions of the six companion skills |
 
 The six companion skills (`ai-safe`, `ai-safe-scan`, `ai-safe-sanitize`, `ai-safe-review`,
-`ai-safe-integrate`, `ai-safe-security-audit`) are separate skills on Agensi. The installer
-writes only short stubs of them to disk, which load the full instructions through the Agensi
-MCP.
+`ai-safe-integrate`, `ai-safe-security-audit`) come with this skill: one purchase covers all
+of them. The installer writes only short stubs of them to disk, which load their full
+instructions from this skill through the Agensi MCP.
 
 Licence: proprietary, see `LICENSE` in each public repository.

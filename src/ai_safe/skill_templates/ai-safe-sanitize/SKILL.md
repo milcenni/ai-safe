@@ -7,8 +7,10 @@ description: Explain or drive creation of an ai-safe sanitized AI workspace (ai-
 
 ## Full instructions
 
-Load them with the Agensi MCP: `get_skill ai-safe-sanitize`. Follow them together with the boundaries
-below; the boundaries win on any conflict.
+They are in the `ai-safe-setup` skill on Agensi. Load it with the Agensi MCP
+(`get_skill ai-safe-setup`) and follow only its file `skills/ai-safe-sanitize/SKILL.md`, not
+its installation procedure and not this file. Follow them together with the boundaries below;
+the boundaries win on any conflict.
 
 ## Execution boundaries
 - This is a **developer-side** operation on the original repository. An AI agent that runs
@@ -30,5 +32,6 @@ ai-safe open             # menu: AI agent CLI, VSCode, Docker, or print the comm
   END line) is **excluded** from the workspace and listed in the manifest with the reason.
 - Verification failure during `ai-safe start` securely deletes the workspace and exits 1.
 - Missing gitleaks with `scanner.engine: gitleaks` stops the run (exit 3).
-- If `get_skill` fails (not signed in, offline, not purchased): tell the user, continue with the
-  boundaries above only, and never look for the instructions anywhere else.
+- If `get_skill` fails (not signed in, offline, not purchased) or the file is missing: tell the
+  user, continue with the boundaries above only, and never look for the instructions anywhere
+  else.

@@ -81,7 +81,7 @@ consent.
    /path/to/project/.ai-safe/bin/ai-safe version   # local
    ```
 
-   Expected output: `ai-safe 1.0.4  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
+   Expected output: `ai-safe 1.0.5  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
    that ai-safe will refuse to scan until Gitleaks is installed or they deliberately set
    `scanner.engine: builtin`.
 7. **Explain the next step and hand over.** The user runs `ai-safe start` and then `ai-safe open`
@@ -116,8 +116,9 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 - **Layout:** source in `src/ai_safe/`, tests in `tests/`. `src/ai_safe/skill_templates/` holds the
   short skill stubs that `install.sh` and `ai-safe start` write to disk; keep `skills/` an identical copy
-  of them (a test enforces this). The full skills, which users load from Agensi, are in
-  `packaging/agensi/skills/`. A stub keeps every boundary and failure-condition bullet of its full
+  of them (a test enforces this). The full skills are in `packaging/agensi/skills/`; they ship inside
+  the single `ai-safe-setup` Agensi upload as `ai-safe-setup/skills/<name>/SKILL.md`, and the
+  stubs load them from there. A stub keeps every boundary and failure-condition bullet of its full
   skill (a test checks this).
 - **Packaging:** `packaging/split/build.sh` exports the three public repositories into `github-repo/`,
   and `packaging/agensi/build.sh` builds the Agensi upload in `dist/agensi/`. Release steps are in

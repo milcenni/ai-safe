@@ -5,8 +5,9 @@ This repository is private. A release publishes two things:
 - three public GitHub repositories, exported from this one into `github-repo/` (git-ignored):
   `ai-safe-core` (the Python package), `ai-safe-skills-stub` (the short on-disk skills) and
   `ai-safe-installer` (`install.sh` and `SECURITY.md`);
-- the Agensi upload in `dist/agensi/`: the `ai-safe-setup` skill, which pins each public repository's
-  commit SHA and the SHA-256 checksum of every file, and the six full skills.
+- the Agensi upload `dist/agensi/ai-safe-setup.zip`: the `ai-safe-setup` skill, which pins each public
+  repository's commit SHA and the SHA-256 checksum of every file, with the six full skills in its
+  `skills/`. Agensi takes one zip per listing, so this is the only upload.
 
 Settings (GitHub owner, repository names, `github-repo/`) are in `packaging/release.conf`.
 
@@ -92,8 +93,9 @@ so the release commit holds it.
    clean repository, that HEAD carries the release tag, that it equals a fresh export of this
    repository, that `origin` is the GitHub repository and that the tag on `origin` points at HEAD
    (`git ls-remote`, the build's only network call). It computes the checksums from a local clone of
-   the tag, then writes `dist/agensi/ai-safe-setup/`, `dist/agensi/<skill>/` for the six full skills,
-   and one zip per folder. Any failed check stops the build and names the repository.
+   the tag, then writes `dist/agensi/ai-safe-setup/` (the six full skills go to its
+   `skills/<name>/SKILL.md`, unchanged) and `dist/agensi/ai-safe-setup.zip`. Any failed check
+   stops the build and names the repository.
 
    **A fix in `packaging/agensi/` only, after the public push** (nothing in the exported paths
    changed): commit it, move this repository's tag to that commit (`git tag -f vX.Y.Z`, the private
@@ -101,14 +103,14 @@ so the release commit holds it.
    as they are, because `VERSION` holds no commit SHA of this repository. A fix in an exported path
    needs a new version. Never move a public tag, least of all after the Agensi upload.
 
-5. **Upload to Agensi:** `ai-safe-setup.zip` and the six skill zips (`ai-safe`, `ai-safe-scan`,
-   `ai-safe-sanitize`, `ai-safe-review`, `ai-safe-integrate`, `ai-safe-security-audit`). The slugs
-   must match the names in the stubs.
+5. **Upload to Agensi:** `ai-safe-setup.zip`, as a new version of the `ai-safe-setup` listing. The
+   slug must be `ai-safe-setup`: the stubs load it by that name.
 
 6. **Test on a clean machine.** Connect the Agensi MCP to an AI agent, ask it to install ai-safe, and
    check that the fetch block prints `AI_SAFE_SOURCE=`, that `ai-safe version` shows the new version,
    that the temporary directory is gone, and that an installed stub loads its full skill
-   (`get_skill`).
+   (`get_skill ai-safe-setup` returns, or lets the agent read, `skills/<name>/SKILL.md`, and the
+   agent does not start the installation).
 
 ## Development builds
 

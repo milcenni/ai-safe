@@ -247,7 +247,9 @@ def test_skills_complete_and_in_sync(name):
     text = skill_template(name)
     m = SKILL_FRONTMATTER.match(text)
     assert m and m.group(1) == name and len(m.group(2)) > 40
-    assert f"get_skill {name}" in text
+    # the full skills ship inside the single ai-safe-setup listing on Agensi
+    assert "get_skill ai-safe-setup" in text
+    assert f"`skills/{name}/SKILL.md`" in text
     for section in ("## Execution boundaries", "## Failure conditions"):
         assert section in text, (name, section)
     assert (PROJECT_ROOT / "skills" / name / "SKILL.md").read_text() == text

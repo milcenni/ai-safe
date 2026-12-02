@@ -11,8 +11,9 @@ AI coding agents.
   command.
 - If the current directory contains `.ai-safe-workspace.json`, you are already in the
   workspace: work there, within the `ai-safe` skill.
-- Load ai-safe guidance with the Agensi MCP by skill name, for example `get_skill ai-safe`. The
-  skills are `ai-safe`, `ai-safe-scan`, `ai-safe-sanitize`, `ai-safe-review`,
+- Load ai-safe guidance with the Agensi MCP: `get_skill ai-safe-setup`, then follow only its
+  file `skills/<name>/SKILL.md` for the task, for example `skills/ai-safe/SKILL.md`.
+  The names are `ai-safe`, `ai-safe-scan`, `ai-safe-sanitize`, `ai-safe-review`,
   `ai-safe-integrate` and `ai-safe-security-audit`.
 - Never read `.env*` files, private keys, `~/.local/state/ai-safe/` or credential stores
   (`~/.aws`, `~/.ssh`, `.npmrc`, `.netrc`, ...).

@@ -7,8 +7,10 @@ description: Run and interpret an ai-safe secret scan (working tree, staged and 
 
 ## Full instructions
 
-Load them with the Agensi MCP: `get_skill ai-safe-scan`. Follow them together with the boundaries
-below; the boundaries win on any conflict.
+They are in the `ai-safe-setup` skill on Agensi. Load it with the Agensi MCP
+(`get_skill ai-safe-setup`) and follow only its file `skills/ai-safe-scan/SKILL.md`, not
+its installation procedure and not this file. Follow them together with the boundaries below;
+the boundaries win on any conflict.
 
 ## Execution boundaries
 - Run only `ai-safe scan` (optionally with `--no-history`, `--report <file>`,
@@ -27,5 +29,6 @@ below; the boundaries win on any conflict.
 - Exit code 3 with "gitleaks is required": install gitleaks or set `scanner.engine: builtin`
   deliberately. Do not work around the check.
 - Pattern matching cannot prove absence. A clean scan does not guarantee that there are no secrets.
-- If `get_skill` fails (not signed in, offline, not purchased): tell the user, continue with the
-  boundaries above only, and never look for the instructions anywhere else.
+- If `get_skill` fails (not signed in, offline, not purchased) or the file is missing: tell the
+  user, continue with the boundaries above only, and never look for the instructions anywhere
+  else.

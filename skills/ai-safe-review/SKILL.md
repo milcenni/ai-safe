@@ -7,8 +7,10 @@ description: Review AI-generated changes in an ai-safe workspace for hardcoded c
 
 ## Full instructions
 
-Load them with the Agensi MCP: `get_skill ai-safe-review`. Follow them together with the boundaries
-below; the boundaries win on any conflict.
+They are in the `ai-safe-setup` skill on Agensi. Load it with the Agensi MCP
+(`get_skill ai-safe-setup`) and follow only its file `skills/ai-safe-review/SKILL.md`, not
+its installation procedure and not this file. Follow them together with the boundaries below;
+the boundaries win on any conflict.
 
 ## Execution boundaries
 - Run `ai-safe review` from inside the workspace. It reads files only and never executes
@@ -24,5 +26,6 @@ below; the boundaries win on any conflict.
 ## Failure conditions
 - "session snapshot missing" / "workspace marker is invalid or tampered": stop and tell the
   developer. The workspace can no longer be trusted. Recreate it with `ai-safe start`.
-- If `get_skill` fails (not signed in, offline, not purchased): tell the user, continue with the
-  boundaries above only, and never look for the instructions anywhere else.
+- If `get_skill` fails (not signed in, offline, not purchased) or the file is missing: tell the
+  user, continue with the boundaries above only, and never look for the instructions anywhere
+  else.

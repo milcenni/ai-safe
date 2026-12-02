@@ -71,7 +71,7 @@ through it; you do not download or unzip anything.
 
 The skill asks before cloning and before every download, stops on any failed check, and deletes the
 temporary directory when it is done. It also installs six short companion skills, which load their full
-instructions from Agensi. Then run `ai-safe start` and `ai-safe open` yourself in a normal terminal.
+instructions from the same `ai-safe-setup` skill on Agensi. Then run `ai-safe start` and `ai-safe open` yourself in a normal terminal.
 
 Those two commands are yours, not the agent's: `start` reads your real repository, and `open` starts the AI
 session on the verified workspace. Inside the workspace the AI works freely. When you want the latest
@@ -276,7 +276,8 @@ It builds from a temporary copy of the source, so it never writes into the direc
 with `ai-safe-core` and `ai-safe-skills-stub` cloned next to it. Maintainers export those three public
 repositories with `packaging/split/build.sh` and build the Agensi upload with `packaging/agensi/build.sh`;
 [packaging/RELEASE.md](packaging/RELEASE.md) lists the release steps. The Agensi package holds no source
-code, only the setup skill (with the pinned commit SHAs and checksums) and the six full skills.
+code, only the setup skill (with the pinned commit SHAs and checksums), with the six full skills in its
+`skills/`: one zip, one Agensi listing.
 
 Manual installation (development):
 
@@ -411,7 +412,8 @@ secret values.
   disk (confirm the workspace marker; never request, guess or recover credentials; never read parent
   directories or anything outside the workspace; never hardcode credentials; never touch `.env`; run
   `ai-safe verify` and `ai-safe review` after implementing) and loads the full instructions from Agensi
-  (`get_skill ai-safe`). If that fails, the agent keeps to the boundaries on disk only.
+  (`get_skill ai-safe-setup`, file `skills/ai-safe/SKILL.md`). If that fails, the agent keeps to the
+  boundaries on disk only.
 - `.claude/rules/ai-safe.md`: a short rules file (about 20 lines) that Claude Code loads at the start of
   every session, unlike a skill, which loads only when the agent invokes it. It holds the credential
   exposure rule (stop, report type and location only, recommend rotation, wait for your decision), a
@@ -429,7 +431,7 @@ secret values.
   modified. Turn both off with `workspace.generate_agent_rules: false`.
 - `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`: stubs of the
   reusable skills. Each keeps its execution boundaries and failure conditions on disk and loads the full
-  instructions from Agensi.
+  instructions from Agensi (`skills/<name>/SKILL.md` in `ai-safe-setup`).
 - `.claude/settings.json`: `permissions.deny` rules for `.env*`, the marker, the ai-safe state directory,
   `git push`, `ai-safe integrate` and `ai-safe cleanup`, merged with the allowlisted parts of your team's
   `.claude/settings.json` (see [Configuration](#configuration)). The original repository path is

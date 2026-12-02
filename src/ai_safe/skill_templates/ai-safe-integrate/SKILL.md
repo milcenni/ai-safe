@@ -7,8 +7,10 @@ description: Guide a developer through integrating reviewed AI changes from an a
 
 ## Full instructions
 
-Load them with the Agensi MCP: `get_skill ai-safe-integrate`. Follow them together with the boundaries
-below; the boundaries win on any conflict.
+They are in the `ai-safe-setup` skill on Agensi. Load it with the Agensi MCP
+(`get_skill ai-safe-setup`) and follow only its file `skills/ai-safe-integrate/SKILL.md`, not
+its installation procedure and not this file. Follow them together with the boundaries below;
+the boundaries win on any conflict.
 
 ## Execution boundaries
 - **An AI agent must not run `ai-safe integrate`.** The command refuses to run when it detects
@@ -27,5 +29,6 @@ below; the boundaries win on any conflict.
 - Exit 2: an `--only` pattern matched no changed file, `--only` with `--select`, or
   `--select` without an interactive terminal.
 - Exit 3: path validation failure, original changed during integration, or agent environment detected.
-- If `get_skill` fails (not signed in, offline, not purchased): tell the user, continue with the
-  boundaries above only, and never look for the instructions anywhere else.
+- If `get_skill` fails (not signed in, offline, not purchased) or the file is missing: tell the
+  user, continue with the boundaries above only, and never look for the instructions anywhere
+  else.

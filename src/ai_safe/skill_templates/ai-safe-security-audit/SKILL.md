@@ -7,8 +7,10 @@ description: Audit the security posture of an ai-safe workspace or an ai-safe se
 
 ## Full instructions
 
-Load them with the Agensi MCP: `get_skill ai-safe-security-audit`. Follow them together with the boundaries
-below; the boundaries win on any conflict.
+They are in the `ai-safe-setup` skill on Agensi. Load it with the Agensi MCP
+(`get_skill ai-safe-setup`) and follow only its file `skills/ai-safe-security-audit/SKILL.md`, not
+its installation procedure and not this file. Follow them together with the boundaries below;
+the boundaries win on any conflict.
 
 ## Execution boundaries
 - Stay inside the workspace (the directory containing `.ai-safe-workspace.json`).
@@ -21,5 +23,6 @@ below; the boundaries win on any conflict.
 ## Failure conditions
 - Marker missing, `.git` present, private key present, or any CRITICAL issue: report
   **FAIL**, stop further work, and tell the developer to recreate the workspace with `ai-safe start`.
-- If `get_skill` fails (not signed in, offline, not purchased): tell the user, continue with the
-  boundaries above only, and never look for the instructions anywhere else.
+- If `get_skill` fails (not signed in, offline, not purchased) or the file is missing: tell the
+  user, continue with the boundaries above only, and never look for the instructions anywhere
+  else.

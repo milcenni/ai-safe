@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
 # Build the Agensi upload in dist/agensi/:
 #
-#   ai-safe-setup/   SKILL.md (rendered by render_skill.py with each public repository's pinned
-#                    commit SHA and the SHA-256 checksum list), README.md, references/
-#   <name>/SKILL.md  the six full skills from packaging/agensi/skills/
-#   <folder>.zip     one zip per folder, with the folder at its top level
+#   ai-safe-setup/      SKILL.md (rendered by render_skill.py with each public repository's
+#                       pinned commit SHA and the SHA-256 checksum list), README.md, references/,
+#                       skills/<name>/SKILL.md (the six full skills, copied unchanged from
+#                       packaging/agensi/skills/)
+#   ai-safe-setup.zip   the upload: one zip with the folder at its top level
+#
+# Agensi takes one zip per listing, so the full skills ship inside ai-safe-setup. The stubs on
+# disk load them with `get_skill ai-safe-setup` and follow its skills/<name>/SKILL.md. Nothing
+# on Agensi is written to disk, so these nested files never trigger as skills of their own.
 #
 # No source code goes to Agensi. The setup skill tells the user's agent to clone the three
 # public repositories at the release tag and to check them against the pinned values.
@@ -149,9 +154,10 @@ agensi_main() {
     printf '\n---\n\nai-safe %s - release: %s - build: %s\n' "$version" "$TAG" "$build"
   } > "$out/ai-safe-setup/README.md"
   cp "$AGENSI_HERE/references/"*.md "$out/ai-safe-setup/references/"
+  # The full skills, unchanged, under skills/<name>/SKILL.md.
   for d in "${skills[@]}"; do
-    mkdir -p "$out/$d"
-    cp "$AGENSI_HERE/skills/$d/SKILL.md" "$out/$d/SKILL.md"
+    mkdir -p "$out/ai-safe-setup/skills/$d"
+    cp "$AGENSI_HERE/skills/$d/SKILL.md" "$out/ai-safe-setup/skills/$d/SKILL.md"
   done
 
   # Sanity checks
@@ -159,8 +165,8 @@ agensi_main() {
   nonascii="$(find "$out" -type f -exec file --mime-encoding {} + | grep -vE ':[[:space:]]+(us-ascii|utf-8)$' || true)"
   [ -z "$nonascii" ] || { echo "error: non-text files:" >&2; echo "$nonascii" >&2; exit 1; }
 
-  # Zip with Python (no dependency on the zip tool), one zip per folder.
-  python3 -I - "$out" ai-safe-setup "${skills[@]}" <<'PY'
+  # Zip with Python (no dependency on the zip tool).
+  python3 -I - "$out" ai-safe-setup <<'PY'
 import os, sys, zipfile
 out, folders = sys.argv[1], sys.argv[2:]
 for folder in folders:
@@ -178,9 +184,7 @@ for folder in folders:
 PY
 
   echo "release: $TAG (ai-safe $version), build: $build"
-  for d in ai-safe-setup "${skills[@]}"; do
-    echo "zip:     $out/$d.zip"
-  done
+  echo "zip:     $out/ai-safe-setup.zip (the only file to upload)"
   if [ "$STATE" != release ]; then
     echo
     echo "DEVELOPMENT BUILD - do not upload. Its fetch block pins zero SHAs and always fails."

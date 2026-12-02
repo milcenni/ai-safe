@@ -250,6 +250,19 @@ def test_render_rejects_bad_input(bad: str) -> None:
         _render_module().render_skill(template, tag, repos, sums, PROJECT_BLOCK.read_text(encoding="utf-8"))
 
 
+def test_setup_skill_routes_companion_skills() -> None:
+    # The stubs load ai-safe-setup for their full text; it must send them to their file before
+    # the agent reaches the installation procedure.
+    text = (AGENSI / "SKILL.md").read_text(encoding="utf-8")
+    route = text.index("## Loaded by a companion skill")
+    assert route < text.index("## Procedure")
+    assert "skills/<name>/SKILL.md" in text[route:]
+    for name in FULL_SKILLS:
+        assert f"`{name}`" in text
+    block = PROJECT_BLOCK.read_text(encoding="utf-8")
+    assert "get_skill ai-safe-setup" in block and "skills/" in block
+
+
 def test_project_block_markers_unique() -> None:
     text = PROJECT_BLOCK.read_text(encoding="utf-8")
     assert text.startswith("<!-- ai-safe-project:begin -->\n")
@@ -401,7 +414,9 @@ def test_agensi_dev_build(tmp_path: Path) -> None:
 
     setup = out / "ai-safe-setup"
     files = sorted(str(p.relative_to(setup)) for p in setup.rglob("*") if p.is_file())
-    assert files == ["README.md", "SKILL.md", "references/after-install.md"]
+    assert files == sorted(
+        ["README.md", "SKILL.md", "references/after-install.md", *(f"skills/{n}/SKILL.md" for n in FULL_SKILLS)]
+    )
     skill = (setup / "SKILL.md").read_text(encoding="utf-8")
     assert PLACEHOLDER.search(skill) is None
     assert skill.count(ZERO_SHA) == 3
@@ -411,17 +426,18 @@ def test_agensi_dev_build(tmp_path: Path) -> None:
     assert "ai-safe-installer/install.sh" in block
     assert "build: development" in (setup / "README.md").read_text(encoding="utf-8")
 
-    assert sorted(p.name for p in out.iterdir()) == sorted(
-        [*(f"{n}.zip" for n in ["ai-safe-setup", *FULL_SKILLS]), "ai-safe-setup", *FULL_SKILLS]
-    )
+    # Agensi takes one zip per listing: the full skills ride along unchanged under skills/.
     for name in FULL_SKILLS:
-        assert (out / name / "SKILL.md").read_bytes() == (AGENSI / "skills" / name / "SKILL.md").read_bytes()
-    for name in ["ai-safe-setup", *FULL_SKILLS]:
-        with zipfile.ZipFile(out / f"{name}.zip") as z:
-            names = z.namelist()
-        assert f"{name}/SKILL.md" in names
-        assert all(n.startswith(f"{name}/") for n in names)
-        assert not any(n.endswith(("SHA256SUMS", ".py", "install.sh")) for n in names)
+        src = (AGENSI / "skills" / name / "SKILL.md").read_bytes()
+        assert (setup / "skills" / name / "SKILL.md").read_bytes() == src
+    assert sorted(p.name for p in out.iterdir()) == ["ai-safe-setup", "ai-safe-setup.zip"]
+    with zipfile.ZipFile(out / "ai-safe-setup.zip") as z:
+        names = z.namelist()
+    assert sorted(names) == sorted(f"ai-safe-setup/{f}" for f in files)
+    assert sorted(n for n in names if n.endswith("SKILL.md")) == sorted(
+        ["ai-safe-setup/SKILL.md", *(f"ai-safe-setup/skills/{n}/SKILL.md" for n in FULL_SKILLS)]
+    )
+    assert not any(n.endswith(("SHA256SUMS", ".py", "install.sh")) for n in names)
 
 
 def _github_owner() -> str:

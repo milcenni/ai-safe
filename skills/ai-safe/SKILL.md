@@ -14,8 +14,10 @@ credential stores) were removed, and the original Git history is not present.
 
 ## Full instructions
 
-Load them with the Agensi MCP: `get_skill ai-safe`. Follow them together with the boundaries
-below; the boundaries win on any conflict.
+They are in the `ai-safe-setup` skill on Agensi. Load it with the Agensi MCP
+(`get_skill ai-safe-setup`) and follow only its file `skills/ai-safe/SKILL.md`, not
+its installation procedure and not this file. Follow them together with the boundaries below;
+the boundaries win on any conflict.
 
 ## Execution boundaries
 
@@ -80,5 +82,6 @@ Before hand-off:
 - A task requires access outside the workspace or to real credentials.
 - `ai-safe verify` or `ai-safe review` reports CRITICAL issues you cannot fix inside the workspace.
 
-If `get_skill` fails (not signed in, offline, not purchased): tell the user, continue with the
-boundaries above only, and never look for the instructions anywhere else.
+If `get_skill` fails (not signed in, offline, not purchased) or the file is missing: tell the
+user, continue with the boundaries above only, and never look for the instructions anywhere
+else.

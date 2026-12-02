@@ -1,6 +1,6 @@
 ---
 name: ai-safe-setup
-description: Install the ai-safe CLI, which keeps real credentials and Git history away from AI coding agents, from its three pinned public GitHub repositories, then hand over to the developer. Use when the user asks to install ai-safe, set up ai-safe, protect a repository's secrets from AI agents, or give an AI a sanitized copy of a project.
+description: Install the ai-safe CLI, which keeps real credentials and Git history away from AI coding agents, from its three pinned public GitHub repositories, then hand over to the developer. Also holds the full instructions that ai-safe's installed companion skills load. Use when the user asks to install ai-safe, set up ai-safe, protect a repository's secrets from AI agents, or give an AI a sanitized copy of a project.
 ---
 
 # ai-safe setup
@@ -11,10 +11,19 @@ and `ai-safe-skills-stub`) into one temporary directory and checks them against 
 SHAs, the file list and the SHA-256 checksums pinned in this skill. The installer then adds the
 `ai-safe` command and six short companion skills (`ai-safe`, `ai-safe-scan`,
 `ai-safe-sanitize`, `ai-safe-review`, `ai-safe-integrate`, `ai-safe-security-audit`), which
-load their full instructions from Agensi. Then you stop. Protecting a repository is a step the
-developer runs, not you.
+load their full instructions from this skill. Then you stop. Protecting a repository is a step
+the developer runs, not you.
 
 `<AI_SAFE_SOURCE>` below means the directory that the fetch block prints on its last line.
+
+## Loaded by a companion skill
+
+If an installed ai-safe skill (a stub on disk) told you to load this skill, you are not
+installing anything. Read only this skill's file `skills/<name>/SKILL.md` (from Agensi, not
+the stub's `.claude/skills/<name>/SKILL.md` on disk), where `<name>` is the stub's name, and
+follow it together with the stub's boundaries; the stub's boundaries win on any conflict. Skip
+everything below, including the procedure and its fetch block. If that file is missing, tell
+the user and keep to the stub's boundaries only.
 
 ## Expected inputs
 - A request to install or set up ai-safe.
