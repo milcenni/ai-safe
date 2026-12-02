@@ -28,7 +28,15 @@ documentation examples as exposures.
 
 ## 2. Installing ai-safe for a user
 
-Follow these steps in order, and ask the user before each decision. Never assume consent.
+This repository is ai-safe's private development repository. Users install ai-safe through the
+`ai-safe-setup` skill on Agensi: their agent loads it through the Agensi MCP and follows it. The skill
+clones the three public repositories (`ai-safe-core`, `ai-safe-installer`, `ai-safe-skills-stub`) at a
+release tag and checks them against pinned commit SHAs, a file list and checksums before it runs the
+installer. When a user asks you to install ai-safe, use that skill.
+
+Run `./install.sh` from this checkout only for development, for example to test the installer or the
+current source. Then follow these steps in order, and ask the user before each decision. Never assume
+consent.
 
 1. **Ask where to install.**
    - **Global:** for the user's account. Installs `~/.local/share/ai-safe`, `~/.local/bin/ai-safe` and
@@ -106,8 +114,18 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest -q          # set AI_SAFE_GITLEAKS=/path/to/gitleaks to include gitleaks tests
 ```
 
-- **Layout:** source in `src/ai_safe/`, tests in `tests/`, skills in `src/ai_safe/skill_templates/`.
-  Keep `skills/` an identical copy of the skill templates; a test enforces this.
+- **Layout:** source in `src/ai_safe/`, tests in `tests/`. `src/ai_safe/skill_templates/` holds the
+  short skill stubs that `install.sh` and `ai-safe start` write to disk; keep `skills/` an identical copy
+  of them (a test enforces this). The full skills, which users load from Agensi, are in
+  `packaging/agensi/skills/`. A stub keeps every boundary and failure-condition bullet of its full
+  skill (a test checks this).
+- **Packaging:** `packaging/split/build.sh` exports the three public repositories into `github-repo/`,
+  and `packaging/agensi/build.sh` builds the Agensi upload in `dist/agensi/`. Release steps are in
+  `packaging/RELEASE.md`.
+- **`github-repo/` is generated.** Never edit files there by hand or as an agent: change `src/`,
+  `skills/` or `packaging/` and rebuild. Never delete a `github-repo/<name>/.git`. Commit, tag or push in
+  `github-repo/` only when the developer explicitly asks you to, for that release, and confirm with
+  them before each push.
 - **Tests use synthetic credentials only.** Generate random credential-shaped values at runtime (see
   `tests/conftest.py::Fake`). Never commit real credentials, and never write literal credential-shaped
   strings into source, docs or skills; a test scans the skills.
