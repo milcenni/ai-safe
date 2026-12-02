@@ -42,7 +42,7 @@ MAX_SCRIPT = 100_000
 # by the EXIT trap unless every check passed.
 SCRIPT = """
 set -eu
-export LC_ALL=C GIT_TERMINAL_PROMPT=0
+export LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ATTR_NOSYSTEM=1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 T=""
 ok=0
@@ -81,7 +81,10 @@ ok=1
 echo "AI_SAFE_SOURCE=$T"
 """
 
-CLONE = """git -c advice.detachedHead=false clone --quiet --depth 1 --branch @TAG@ @URL@ "$T/@NAME@" </dev/null \\
+# No line-ending conversion on checkout (core.autocrlf, core.eol, a global or system attributes
+# file), so the files are byte for byte what the checksums were computed over.
+CLONE = """git -c advice.detachedHead=false -c core.autocrlf=false -c core.eol=lf -c core.attributesFile=/dev/null \\
+  clone --quiet --depth 1 --branch @TAG@ @URL@ "$T/@NAME@" </dev/null \\
   || fail "@NAME@: git clone failed"
 [ "$(git -C "$T/@NAME@" rev-parse HEAD)" = "@SHA@" ] \\
   || fail "@NAME@: the cloned commit is not the pinned commit\""""

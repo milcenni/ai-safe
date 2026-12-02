@@ -25,27 +25,15 @@ SPLIT_ROOT="$(cd "$SPLIT_HERE/../.." && pwd)"
 SPLIT_PATHS=(src skills install.sh pyproject.toml LICENSE SECURITY.md packaging/split packaging/release.conf)
 
 # split_gate [extra paths...]
-# Set COMMIT, TAG and STATE. A release export comes from a clean HEAD tagged v<version of
-# pyproject.toml>, so VERSION identifies exactly which source was published. The tag can stay
-# local (this repository is private). AI_SAFE_ALLOW_DIRTY=1 exports the working tree as a
-# development build instead (a tag that does not match the version is then only a warning).
+# Set TAG and STATE. A release export comes from a clean HEAD tagged v<version of
+# pyproject.toml>, so VERSION identifies exactly which release was published. The tag can stay
+# local (this repository is private). AI_SAFE_ALLOW_DIRTY=1 always exports the working tree as
+# a marked development build, even from a clean HEAD with the release tag (a tag that does not
+# match the version is then only a warning).
 split_gate() {
   local dirty version
-  COMMIT="$(git -C "$SPLIT_ROOT" rev-parse HEAD)" || return 1
   version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SPLIT_ROOT/pyproject.toml")"
   [ -n "$version" ] || { echo "error: no version in pyproject.toml" >&2; return 1; }
-  # Clean = no modified, staged or untracked files in the exported paths.
-  dirty="$(git -C "$SPLIT_ROOT" status --porcelain -- "${SPLIT_PATHS[@]}" "$@")" || return 1
-  if TAG="$(git -C "$SPLIT_ROOT" describe --tags --exact-match HEAD 2>/dev/null)" && [ -z "$dirty" ]; then
-    if [ "$TAG" = "v$version" ]; then
-      STATE="release"
-      return 0
-    fi
-    if [ "${AI_SAFE_ALLOW_DIRTY:-0}" != 1 ]; then
-      echo "error: release tag $TAG does not match version $version in pyproject.toml (expected v$version)." >&2
-      return 1
-    fi
-  fi
   if [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
     TAG="$(git -C "$SPLIT_ROOT" describe --tags --abbrev=0 2>/dev/null)" \
       || { echo "error: no release tag found" >&2; return 1; }
@@ -53,24 +41,35 @@ split_gate() {
     echo "warning: development build - do not publish this export" >&2
     [ "$TAG" = "v$version" ] \
       || echo "warning: tag $TAG does not match version $version in pyproject.toml (a release needs v$version)" >&2
-  else
-    echo "error: release builds need a clean, tagged HEAD (checked: ${SPLIT_PATHS[*]}${*:+ $*})." >&2
-    [ -z "$dirty" ] || printf '       uncommitted:\n%s\n' "$dirty" >&2
-    echo "       Commit and tag first (git tag v$version), or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
+    return 0
+  fi
+  # Clean = no modified, staged or untracked files in the exported paths.
+  dirty="$(git -C "$SPLIT_ROOT" status --porcelain -- "${SPLIT_PATHS[@]}" "$@")" || return 1
+  if TAG="$(git -C "$SPLIT_ROOT" describe --tags --exact-match HEAD 2>/dev/null)" && [ -z "$dirty" ]; then
+    if [ "$TAG" = "v$version" ]; then
+      STATE="release"
+      return 0
+    fi
+    echo "error: release tag $TAG does not match version $version in pyproject.toml (expected v$version)." >&2
     return 1
   fi
+  echo "error: release builds need a clean, tagged HEAD (checked: ${SPLIT_PATHS[*]}${*:+ $*})." >&2
+  [ -z "$dirty" ] || printf '       uncommitted:\n%s\n' "$dirty" >&2
+  echo "       Commit and tag first (git tag v$version), or set AI_SAFE_ALLOW_DIRTY=1 for a local test build." >&2
+  return 1
 }
 
 # export_split <out_dir>
-# Write the three repositories under <out_dir>/. Needs COMMIT, TAG and STATE (see
-# split_gate). A development export is marked in VERSION (build: ...) and gets no publish
-# steps. Runs in a
-# subshell, so its options, traps and cd do not leak into a script that sources this file.
+# Write the three repositories under <out_dir>/. Needs TAG and STATE (see split_gate).
+# VERSION holds the version, the release tag and the build state, but no commit SHA of this
+# (private) repository, so a packaging/agensi-only fix after the public push changes nothing
+# in the public repositories. A development export is marked in VERSION (build: ...) and gets
+# no publish steps. Runs in a subshell, so its options, traps and cd do not leak into a
+# script that sources this file.
 export_split() (
   set -euo pipefail
   out="${1:?usage: export_split <out_dir>}"
-  : "${COMMIT:?export_split: run split_gate first}" "${TAG:?export_split: run split_gate first}"
-  : "${STATE:?export_split: run split_gate first}"
+  : "${TAG:?export_split: run split_gate first}" "${STATE:?export_split: run split_gate first}"
   case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
   out="${out%/}"
   if [ "$out" = "$SPLIT_ROOT/$PUBLIC_DIR" ]; then shown="$PUBLIC_DIR"; else shown="$out"; fi
@@ -116,8 +115,7 @@ export_split() (
   cp packaging/split/README-installer.md "$tree/$REPO_INSTALLER/README.md"
 
   for name in "${repos[@]}"; do
-    printf 'ai-safe %s\nrelease: %s\ncommit: %s\nbuild: %s\n' "$version" "$TAG" "$COMMIT" "$STATE" \
-      > "$tree/$name/VERSION"
+    printf 'ai-safe %s\nrelease: %s\nbuild: %s\n' "$version" "$TAG" "$STATE" > "$tree/$name/VERSION"
   done
 
   # Sanity checks on the staged trees

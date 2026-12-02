@@ -73,8 +73,10 @@ verify_working_copy() (
   pushed="$(printf '%s\n' "$remote" | awk -v r="refs/tags/$TAG^{}" '$2 == r { print $1 }')"
   [ -n "$pushed" ] || pushed="$(printf '%s\n' "$remote" | awk -v r="refs/tags/$TAG" '$2 == r { print $1 }')"
   [ "$pushed" = "$head" ] || die "tag $TAG on origin does not point at HEAD - push it (git push origin $TAG)"
-  # What a clone of the tag delivers must be what was verified above.
-  git -c advice.detachedHead=false clone --quiet --branch "$TAG" -- "$copy" "$clones/$name" </dev/null \
+  # What a clone of the tag delivers must be what was verified above. No line-ending
+  # conversion, as in the fetch block, so the checksums are over the committed bytes.
+  GIT_ATTR_NOSYSTEM=1 git -c advice.detachedHead=false -c core.autocrlf=false -c core.eol=lf \
+    -c core.attributesFile=/dev/null clone --quiet --branch "$TAG" -- "$copy" "$clones/$name" </dev/null \
     || die "cannot clone tag $TAG from the working copy"
   diff -r --exclude=.git "$clones/$name" "$copy" >/dev/null \
     || die "a clone of tag $TAG differs from the working copy (assume-unchanged or skip-worktree files?)"
@@ -105,11 +107,9 @@ agensi_main() {
   local repo_args=() base sha name version build skills=() d
 
   split_gate packaging/agensi
-  if [ "${AI_SAFE_ALLOW_DIRTY:-0}" = 1 ]; then
-    # Always marked, even from a clean, tagged HEAD: no working copies are checked.
-    STATE="development build (working tree, not a release)"
-    echo "warning: development build - do not upload this package" >&2
-  fi
+  # With AI_SAFE_ALLOW_DIRTY=1, split_gate always sets the development state, even from a
+  # clean, tagged HEAD: no working copies are checked.
+  [ "$STATE" = release ] || echo "warning: development build - do not upload this package" >&2
   version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SPLIT_ROOT/pyproject.toml")"
 
   stage="$(mktemp -d)"

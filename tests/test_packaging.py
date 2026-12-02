@@ -112,10 +112,7 @@ def test_split_build(tmp_path: Path) -> None:
 
 def _dev_export(out: Path, tag: str = "v9.9.9") -> subprocess.CompletedProcess[str]:
     """Source build.sh and export in development state, whatever tag HEAD has (or none)."""
-    script = (
-        '. "$1" && COMMIT="$(git -C "$SPLIT_ROOT" rev-parse HEAD)" && TAG="$2" '
-        '&& STATE="development build (working tree, not a release)" && export_split "$3"'
-    )
+    script = '. "$1" && TAG="$2" && STATE="development build (working tree, not a release)" && export_split "$3"'
     return subprocess.run(
         ["bash", "-c", script, "_", str(SPLIT_BUILD), tag, str(out)],
         capture_output=True, text=True, timeout=120,
@@ -127,8 +124,10 @@ def test_split_dev_build_is_marked_and_not_publishable(tmp_path: Path) -> None:
     assert res.returncode == 0, res.stderr
     for name in SPLIT_NAMES:
         lines = (tmp_path / name / "VERSION").read_text(encoding="utf-8").splitlines()
-        assert lines[2].startswith("commit: ")
-        assert lines[3] == "build: development build (working tree, not a release)"
+        # No private commit SHA: a packaging/agensi-only fix after the public push then needs
+        # only the private tag moved, not a new public commit.
+        assert lines == [f"ai-safe {_version()}", "release: v9.9.9",
+                         "build: development build (working tree, not a release)"]
     assert "DEVELOPMENT BUILD - do not publish" in res.stdout
     assert "git tag" not in res.stdout
     assert "git push" not in res.stdout
@@ -318,7 +317,7 @@ FETCH_FAILURES = {
 }
 
 
-@pytest.mark.parametrize("case", ["ok", "extra_file", "moved_tag", "changed_file", "no_sha256sum"])
+@pytest.mark.parametrize("case", ["ok", "extra_file", "moved_tag", "changed_file", "no_sha256sum", "crlf_config"])
 def test_fetch_block_end_to_end(tmp_path: Path, case: str) -> None:
     if case == "no_sha256sum" and shutil.which("shasum") is None:
         pytest.skip("shasum is not installed")
@@ -355,6 +354,15 @@ def test_fetch_block_end_to_end(tmp_path: Path, case: str) -> None:
     log = None
     if case == "no_sha256sum":
         env["PATH"], log = _path_without_sha256sum(tmp_path)
+    if case == "crlf_config":
+        # A buyer whose Git converts line endings on checkout must not see a checksum mismatch.
+        home = tmp_path / "home"
+        home.mkdir()
+        attributes = home / "gitattributes"
+        attributes.write_text("* text eol=crlf\n")
+        (home / ".gitconfig").write_text(f"[core]\n\tautocrlf = true\n\tattributesFile = {attributes}\n")
+        env["HOME"] = str(home)
+        env.pop("XDG_CONFIG_HOME", None)
     res = subprocess.run(["bash", str(block)], capture_output=True, text=True, env=env, timeout=120)
 
     if case in FETCH_FAILURES:
@@ -502,7 +510,9 @@ def _tagged_clone(tmp_path: Path, tag: str) -> Path:
     """A throwaway clone of this repository with one extra commit tagged ``tag`` (the real
     repository is never tagged)."""
     clone = tmp_path / "clone"
-    subprocess.run(["git", "clone", "-q", str(PROJECT_ROOT), str(clone)], check=True)
+    # --no-tags: the repository may already carry ``tag`` (a release checkout), and only the
+    # extra commit may carry it here.
+    subprocess.run(["git", "clone", "-q", "--no-tags", str(PROJECT_ROOT), str(clone)], check=True)
     # Test the working tree's build scripts, not the last committed ones.
     shutil.rmtree(clone / "packaging" / "split")
     shutil.copytree(SPLIT_BUILD.parent, clone / "packaging" / "split")
@@ -518,14 +528,14 @@ def _version() -> str:
     return next(line.split('"')[1] for line in pyproject.splitlines() if line.startswith("version = "))
 
 
-@pytest.mark.parametrize("case", ["match", "mismatch", "mismatch_dev"])
+@pytest.mark.parametrize("case", ["match", "match_dev", "mismatch", "mismatch_dev"])
 def test_release_tag_must_match_version(tmp_path: Path, case: str) -> None:
-    tag = f"v{_version()}" if case == "match" else "v0.0.1"
+    tag = f"v{_version()}" if case.startswith("match") else "v0.0.1"
     clone = _tagged_clone(tmp_path, tag)
     out = tmp_path / "out"
     env = {**os.environ, "AI_SAFE_SPLIT_OUT": str(out)}
     env.pop("AI_SAFE_ALLOW_DIRTY", None)
-    if case == "mismatch_dev":
+    if case.endswith("_dev"):
         env["AI_SAFE_ALLOW_DIRTY"] = "1"
     res = subprocess.run(
         ["bash", str(clone / "packaging" / "split" / "build.sh")], capture_output=True, text=True, env=env, timeout=120,
@@ -538,8 +548,13 @@ def test_release_tag_must_match_version(tmp_path: Path, case: str) -> None:
     assert res.returncode == 0, res.stderr
     version_file = (out / "ai-safe-core" / "VERSION").read_text(encoding="utf-8")
     if case == "match":
-        assert "build: release" in version_file
+        assert version_file == f"ai-safe {_version()}\nrelease: {tag}\nbuild: release\n"
         assert "warning" not in res.stderr
-    else:
-        assert "build: development" in version_file
-        assert "does not match version" in res.stderr
+        assert f"git tag {tag}" in res.stdout
+        return
+    # AI_SAFE_ALLOW_DIRTY=1 always marks the export, even from a clean HEAD with the right tag.
+    assert version_file == f"ai-safe {_version()}\nrelease: {tag}\nbuild: development build (working tree, not a release)\n"
+    assert "DEVELOPMENT BUILD - do not publish" in res.stdout
+    assert "git tag" not in res.stdout
+    assert "git push" not in res.stdout
+    assert ("does not match version" in res.stderr) == (case == "mismatch_dev")

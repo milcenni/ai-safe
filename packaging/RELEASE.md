@@ -32,16 +32,24 @@ repositories (no README, licence or `.gitignore`). Then, in each `github-repo/<n
 
 ```bash
 cd github-repo/ai-safe-core
-git init -b main
+git init
+git symbolic-ref HEAD refs/heads/main   # name the first branch main (works with any Git version)
 git remote add origin git@github-jamil:milcenni/ai-safe-core.git
 ```
 
-Do this after the first `packaging/split/build.sh` has created the folders, or before it in empty
-folders. The Agensi build accepts `https://github.com/milcenni/<name>.git` or its SSH form
+Do this in empty folders before the first export, or after the first release export (section 2,
+steps 1 and 2) has created the folders. The first export into `github-repo/` must be that release
+export, never a development export (`AI_SAFE_ALLOW_DIRTY=1`, see below): test the packaging with
+`AI_SAFE_SPLIT_OUT=<dir>` until then.
+
+The Agensi build accepts `https://github.com/milcenni/<name>.git` or its SSH form
 (`git@github.com:milcenni/<name>.git`, or with a host alias from `~/.ssh/config` such as
 `github-jamil`) as `origin`.
 
 ## 2. Every release
+
+Finish `packaging/agensi/` (the setup skill, its references and the six full skills) before step 1,
+so the release commit holds it.
 
 1. **Bump the version** in `pyproject.toml`, commit, and tag the commit in this repository:
 
@@ -61,9 +69,9 @@ folders. The Agensi build accepts `https://github.com/milcenni/<name>.git` or it
    packaging/split/build.sh
    ```
 
-   It refreshes `github-repo/*`, keeps each `.git`, writes a `VERSION` file (version, tag, commit) into
-   each repository and prints the commands for the next step. It refuses to touch a working copy that
-   has uncommitted changes.
+   It refreshes `github-repo/*`, keeps each `.git`, writes a `VERSION` file (version, release tag and
+   build state, no commit SHA of this repository) into each repository and prints the commands for
+   the next step. It refuses to touch a working copy that has uncommitted changes.
 
 3. **Commit, tag and push each public repository.** In each `github-repo/<name>/`:
 
@@ -87,6 +95,12 @@ folders. The Agensi build accepts `https://github.com/milcenni/<name>.git` or it
    the tag, then writes `dist/agensi/ai-safe-setup/`, `dist/agensi/<skill>/` for the six full skills,
    and one zip per folder. Any failed check stops the build and names the repository.
 
+   **A fix in `packaging/agensi/` only, after the public push** (nothing in the exported paths
+   changed): commit it, move this repository's tag to that commit (`git tag -f vX.Y.Z`, the private
+   tag, never a public one) and run `packaging/agensi/build.sh` again. The public repositories stay
+   as they are, because `VERSION` holds no commit SHA of this repository. A fix in an exported path
+   needs a new version. Never move a public tag, least of all after the Agensi upload.
+
 5. **Upload to Agensi:** `ai-safe-setup.zip` and the six skill zips (`ai-safe`, `ai-safe-scan`,
    `ai-safe-sanitize`, `ai-safe-review`, `ai-safe-integrate`, `ai-safe-security-audit`). The slugs
    must match the names in the stubs.
@@ -98,11 +112,13 @@ folders. The Agensi build accepts `https://github.com/milcenni/<name>.git` or it
 
 ## Development builds
 
-`AI_SAFE_ALLOW_DIRTY=1` lets both scripts build from the working tree, to test the packaging:
+`AI_SAFE_ALLOW_DIRTY=1` lets both scripts build from the working tree, to test the packaging. It
+always makes a development build, even from a clean HEAD that carries the release tag:
 
-- `packaging/split/build.sh` exports into `github-repo/` and marks each `VERSION` with
-  `build: development build`. It prints no publish steps. Do not commit, tag or push these working
-  copies; discard the export afterwards (`git checkout . && git clean -fd` in each).
+- `packaging/split/build.sh` exports into `github-repo/` and marks each `VERSION` with the line
+  `build: development build (working tree, not a release)`. It prints no publish steps. Do not
+  commit, tag or push these working copies; discard the export afterwards
+  (`git checkout . && git clean -fd` in each).
   `AI_SAFE_SPLIT_OUT=<dir>` exports somewhere else instead.
 - `packaging/agensi/build.sh` checks no working copies and pins forty zeros as commit SHAs, so its
   fetch block always fails. Never upload it.
