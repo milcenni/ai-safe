@@ -61,17 +61,16 @@ installed skills load their full instructions through it. Install only through t
 folder would put the premium instructions (`full-skills/`) on your disk.
 
 **2. Open your AI coding agent** in the project you want to protect (start a new session so the skill
-loads) and paste this prompt:
+loads) and paste this quick install prompt:
 
-> Install ai-safe for me with the ai-safe-setup skill and follow its instructions step by step.
-> Ask me whether to install globally or locally into this project. If this project is not a Git
-> repository, initialise Git first. Add `.ai-safe/` and `.claude/settings.local*.json` to .gitignore. Ask
-> me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
-> (`--php`). Install only from the skill's own files: if they are not available, stop and ask me.
+```text
+Check whether ai-safe is installed (globally via ai-safe version, or locally via .ai-safe/bin/ai-safe version in this project). If it isn't, install it using my Agensi "Ai Safe" skill ai-safe-setup through the Agensi MCP. Ask me before each decision (install location, downloads, optional extras). Don't run ai-safe start, scan, sanitize or open yourself. When you're done, explain which commands I should run in my own terminal and what each one does.
+```
 
-The skill asks before every download. Through Agensi's MCP server, the agent fetches every installer file
-listed in `SHA256SUMS` into a temporary directory, checks them all at once, installs, and deletes the
-directory. Then run
+The skill asks before every decision. Agensi's MCP serves the skill's files one by one, so the agent first
+asks whether to proceed: it fetches each installer file listed in `SHA256SUMS` (about 50 files, half a
+megabyte of text, so it costs output tokens and takes several minutes) and writes it to a temporary
+directory. Then it checks them all at once, installs, and deletes the directory. Afterwards, run
 `ai-safe start` and `ai-safe open` yourself in a normal terminal.
 
 Those two commands are yours, not the agent's: `start` reads your real repository, and `open` starts the AI

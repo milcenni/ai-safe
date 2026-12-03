@@ -4,8 +4,8 @@ Keep real credentials and Git history away from AI coding agents.
 
 This skill contains the complete **ai-safe** command-line tool (proprietary licence, see
 `LICENSE`) and its installer. Ask your agent to "install ai-safe". It checks the prerequisites,
-verifies the skill's files, asks you where to install, and asks before downloading anything.
-It then installs ai-safe with seven companion skills and hands over to you. The installer never
+asks before fetching the installation files, verifies them, asks you where to install, and
+asks before downloading anything. It then installs ai-safe with seven companion skills and hands over to you. The installer never
 writes into the skill folder.
 
 ## What ai-safe does
@@ -24,7 +24,7 @@ passwords in old commits. ai-safe gives the agent a **sanitized workspace** inst
 
 ## Requirements
 
-- Linux or macOS (x64 or arm64)
+- Linux (for example Ubuntu, including WSL 2 on Windows) or macOS, x64 or arm64
 - Python 3.11+ (3.12+ recommended), Git, curl
 - Network access to PyPI (Python dependencies) and GitHub (official Gitleaks release,
   checksum-verified), but only after you agree
@@ -82,9 +82,11 @@ devcontainer or a separate user.
 | `SHA256SUMS` | Checksums of every file the installer needs. The agent verifies them before installing. |
 | `LICENSE` | Licence |
 
-The installer needs its files on disk. Your agent fetches every file listed in `SHA256SUMS`
-through the Agensi MCP into a temporary directory, checks them all at once, installs from
-there and deletes the directory. Nothing else from this skill is written to your disk. If a
+The installer needs its files on disk, and Agensi serves a skill's files only one by one
+through the MCP, so every installation file is uploaded inside this skill. Your agent first
+asks whether to proceed, because this uses a lot of output tokens and takes several minutes.
+It then fetches every file listed in `SHA256SUMS` into a temporary directory, writes each one
+to disk, checks them all at once, installs from there and deletes the directory. Nothing else from this skill is written to your disk. If a
 file cannot be fetched, the agent stops and asks you to check the Agensi MCP connection.
 
 Questions and issues: use the skill's page on agensi.io.

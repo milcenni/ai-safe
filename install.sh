@@ -14,7 +14,7 @@
 #                    tree-sitter-php from PyPI); without it PHP tracing covers variables,
 #                    includes and constants only
 #
-# Nothing is installed system-wide and no sudo is used. Supported: Linux and macOS (x64/arm64).
+# Nothing is installed system-wide and no sudo is used. Supported: Linux (incl. WSL 2) and macOS (x64/arm64).
 set -euo pipefail
 
 GITLEAKS_VERSION="8.21.2"

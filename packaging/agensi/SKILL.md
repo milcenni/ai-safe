@@ -47,8 +47,9 @@ file is missing, tell the user and keep to the stub's boundaries only.
 
 ## Expected inputs
 - A request to install or set up ai-safe.
-- Linux or macOS, Python 3.11+ (3.12+ recommended), Git and curl. No sudo is needed and
-  nothing is installed system-wide.
+- Linux (for example Ubuntu, including WSL 2 on Windows) or macOS, x64 or arm64. Python
+  3.11+ (3.12+ recommended), Git and curl. No sudo is needed and nothing is installed
+  system-wide.
 
 ## Outputs
 - A verified installation (`ai-safe version` works) and no temporary source directory left
@@ -71,9 +72,16 @@ file is missing, tell the user and keep to the stub's boundaries only.
 
 ## Procedure
 
-1. **Check prerequisites.** Run `uname -s`, `python3 --version`, `git --version` and
-   `curl --version`. If Python is older than 3.11 or a tool is missing, tell the user what to
-   install and stop.
+1. **Check prerequisites.** Run `uname -s`, `git --version`, `curl --version` and
+
+   ```bash
+   for p in python3.13 python3.12 python3.11 python3; do command -v "$p" >/dev/null && "$p" -V; done
+   ```
+
+   `install.sh` tries these names in that order and uses the first that is 3.11 or newer, so
+   an older default `python3` is fine when a `python3.11`+ is on PATH. Leave PATH as it is.
+   If none is 3.11+ or a tool is missing, tell the user what to install and stop. Linux covers
+   Ubuntu and other distributions, and WSL 2 on Windows (`uname -s` prints `Linux`).
 
 2. **Get the source onto disk and verify it.** `SHA256SUMS` lists every file the installer
    needs (`install.sh`, `pyproject.toml`, `README.md`, `LICENSE`, `src/`, `stub-skills/`), with
@@ -84,23 +92,39 @@ file is missing, tell the user and keep to the stub's boundaries only.
    **A. Through the Agensi MCP (the normal case):** fetch the files from this skill into a new
    temporary directory, all of them first, then verify once.
 
-   1. Create the directory and remember the path it prints. It is `<src>`:
+   **Why it works this way.** The Agensi MCP delivers a skill one file at a time, as text;
+   it has no archive download. `install.sh` needs its files on disk, so every
+   installation file is uploaded to Agensi inside this skill, and you fetch each listed file
+   and write it to disk yourself. This is the designed install method for an Agensi skill:
+   writing a file means writing its received contents out in full, and the `SHA256SUMS` check
+   catches any byte that differs.
+
+   1. Get this skill's file `SHA256SUMS` through the Agensi MCP (`get_skill ai-safe-setup`)
+      and count its lines. That is N, the number of files to fetch.
+   2. **Tell the user and ask whether to proceed.** Tell them:
+      - Agensi serves skill files only one by one through the MCP, so you will fetch each of
+        the N installation files (about half a megabyte of text), write each to disk, then
+        verify them all against `SHA256SUMS`.
+      - This uses a lot of output tokens and takes several minutes.
+
+      Offer exactly two choices: **proceed** or **stop**. If they choose stop, install nothing
+      and end the setup.
+   3. Create the directory and remember the path it prints. It is `<src>`. Write `SHA256SUMS`
+      to `<src>/SHA256SUMS`.
 
       ```bash
       mktemp -d "${TMPDIR:-/tmp}/ai-safe-setup.XXXXXX"
       ```
 
-   2. Get this skill's file `SHA256SUMS` through the Agensi MCP (`get_skill ai-safe-setup`)
-      and write it to `<src>/SHA256SUMS`.
-   3. For every line of `SHA256SUMS`, get the file named in its second column from this skill
+   4. For every line of `SHA256SUMS`, get the file named in its second column from this skill
       the same way and write it to `<src>/<that path>`, creating directories as needed.
       - Write each file exactly as received, byte for byte: no reformatting, no fixes, no
         added or removed lines or spaces, and keep the final newline.
       - Fetch and write every listed file before checking anything. Do not read files back,
         compare them or check them one by one. Fetch several files per turn when you can.
       - Fetch only the files listed in `SHA256SUMS`, and only from this skill.
-   4. When every listed file is written, verify all of them at once: `cd <src> && <sha-check>`.
-   5. If some files fail, fetch and write only those files again, once, and run the check once
+   5. When every listed file is written, verify all of them at once: `cd <src> && <sha-check>`.
+   6. If some files fail, fetch and write only those files again, once, and run the check once
       more. If it still fails, delete `<src>` (`rm -rf -- <src>`) and stop (see the failure
       conditions).
 
@@ -188,8 +212,10 @@ file is missing, tell the user and keep to the stub's boundaries only.
 
 ## Uninstall
 
-On request, after confirming with the user. Fetch only `SHA256SUMS` and `install.sh` as in
-step 2A (or, with the skill folder already on disk, `<src>` is `<skill-dir>`), check
+On request, after confirming with the user. Fetch only `SHA256SUMS` and `install.sh` through
+the Agensi MCP into a new temporary directory, as in step 2A sub-steps 1 and 3; skip the
+proceed question, since these are two small files (or, with the skill folder already on disk,
+`<src>` is `<skill-dir>`). Check
 `install.sh` with `cd <src> && grep '  install.sh$' SHA256SUMS | sha256sum -c --quiet` (macOS:
 `shasum -a 256 -c --quiet`), and stop if it fails. Then run, and delete a temporary `<src>`
 afterwards, also if the uninstall fails:
@@ -200,7 +226,8 @@ bash <src>/install.sh --uninstall --local /path/to/project
 ```
 
 ## Failure conditions: stop and tell the user
-- Unsupported OS (not Linux/macOS), Python older than 3.11, or missing Git or curl.
+- Unsupported OS (not Linux, WSL 2 or macOS), no Python 3.11+, or missing Git or curl.
+- The user chooses **stop** when asked whether to fetch the installation files (step 2A).
 - `SHA256SUMS` verification fails (after the one re-fetch in step 2A), or a listed file cannot
   be fetched through the MCP (or found on disk): name the files that failed, never patch them,
   and never fetch ai-safe from anywhere else.

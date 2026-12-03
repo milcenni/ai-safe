@@ -30,7 +30,8 @@ documentation examples as exposures.
 
 This repository is ai-safe's private development repository. Users install ai-safe through the
 `ai-safe-setup` skill on Agensi, which bundles the source and the installer. When the agent loaded the
-skill through the Agensi MCP, it fetches every file listed in the skill's `SHA256SUMS` into a temporary
+skill through the Agensi MCP, it asks the user whether to proceed (Agensi serves the files one by one,
+which costs output tokens), then fetches every file listed in the skill's `SHA256SUMS` into a temporary
 directory, checks them all at once, and installs from there. When a user asks you to install ai-safe, use
 that skill.
 
@@ -81,14 +82,14 @@ consent.
    /path/to/project/.ai-safe/bin/ai-safe version   # local
    ```
 
-   Expected output: `ai-safe 1.0.6  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
+   Expected output: `ai-safe 1.0.7  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
    that ai-safe will refuse to scan until Gitleaks is installed or they deliberately set
    `scanner.engine: builtin`.
 7. **Explain the next step and hand over.** The user runs `ai-safe start` and then `ai-safe open`
    themselves, in a normal terminal, inside the repository they want to protect (see §5).
 
-Requirements: Linux or macOS, Python 3.11+ (3.12+ recommended), Git and curl. No sudo is needed and
-nothing is installed system-wide.
+Requirements: Linux (including Ubuntu and WSL 2) or macOS, Python 3.11+ (3.12+ recommended), Git and
+curl. No sudo is needed and nothing is installed system-wide.
 
 ## 3. Boundaries when working with ai-safe
 

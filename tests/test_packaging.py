@@ -161,6 +161,10 @@ def test_setup_skill_fetches_all_then_verifies_once() -> None:
         "`stub-skills/`",
         "Premium: only on Agensi",
         "Never write `full-skills/` (premium) to the user's disk",
+        # Agensi serves files one by one: the agent explains that and offers only proceed/stop
+        "Agensi serves skill files only one by one through the MCP",
+        "Offer exactly two choices: **proceed** or **stop**",
+        "WSL 2",
     ):
         assert needed in text, needed
     assert BuiltinDetector().scan_text(text, "ai-safe-setup/SKILL.md") == []
