@@ -1,8 +1,8 @@
 # Releasing ai-safe
 
 This repository is private. A release is one upload to Agensi: `dist/agensi/ai-safe-setup.zip`,
-the `ai-safe-setup` skill. It bundles the source, the installer, the six skill stubs the installer
-writes to disk (`stub-skills/`, allowed on the user's disk) and the six full skills they load
+the `ai-safe-setup` skill. It bundles the source, the installer, the seven skill stubs the installer
+writes to disk (`stub-skills/`, allowed on the user's disk) and the seven full skills they load
 (`full-skills/`, premium: only on Agensi).
 
 The script never commits, tags or pushes. The developer does that.
@@ -21,7 +21,8 @@ The script never commits, tags or pushes. The developer does that.
    git tag vX.Y.Z
    ```
 
-   The tag can stay local. The build refuses a HEAD without an exact tag, or with uncommitted or
+   The tag can stay local, and must be `v` plus the version in `pyproject.toml`. The build
+   refuses a different tag, a HEAD without an exact tag, or one with uncommitted or
    untracked files in `src/`, `stub-skills/`, `install.sh`, `pyproject.toml`, `LICENSE`, `SECURITY.md`
    or `packaging/agensi/`.
 
@@ -43,8 +44,10 @@ The script never commits, tags or pushes. The developer does that.
    - Agensi MCP only: the agent fetches every file in `SHA256SUMS` into a temporary directory,
      runs one checksum check, installs, and deletes the directory.
 
-   Then check that `ai-safe version` shows the new version and that an installed stub loads its
-   full skill (`get_skill ai-safe-setup`, file `full-skills/<name>/SKILL.md`).
+   Then check that `ai-safe version` shows the new version, that an installed stub loads its
+   full skill (`get_skill ai-safe-setup`, file `full-skills/<name>/SKILL.md`), and that
+   `ai-safe-guide` reaches its guides (`full-skills/ai-safe-guide/config.md` and
+   `isolation.md`). Check that nothing from `full-skills/` was written to disk.
 
 A mistake found after the upload is fixed in a new version, never by moving a tag.
 

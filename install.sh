@@ -92,7 +92,7 @@ else
 fi
 VENV="$DATA_DIR/venv"
 WRAPPER="$BIN_DIR/ai-safe"
-SKILLS=(ai-safe ai-safe-scan ai-safe-sanitize ai-safe-review ai-safe-integrate ai-safe-security-audit)
+SKILLS=(ai-safe ai-safe-scan ai-safe-sanitize ai-safe-review ai-safe-integrate ai-safe-security-audit ai-safe-guide)
 
 # ----------------------------------------------------------- uninstall ----
 if [ "$UNINSTALL" -eq 1 ]; then

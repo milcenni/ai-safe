@@ -2,8 +2,8 @@
 # Build the Agensi upload: dist/agensi/ai-safe-setup/ and dist/agensi/ai-safe-setup.zip
 #
 # The zip holds one top-level folder (ai-safe-setup/) with SKILL.md at its root, the
-# ai-safe source, its installer, the six skill stubs it installs (stub-skills/, allowed on the
-# user's disk) and the six full skills the stubs load through the Agensi MCP (full-skills/,
+# ai-safe source, its installer, the seven skill stubs it installs (stub-skills/, allowed on the
+# user's disk) and the seven full skills (with their guides) the stubs load through the Agensi MCP (full-skills/,
 # premium: never written to the user's disk). Only Git-tracked files are copied, so caches,
 # virtual environments and local files never end up in the upload.
 # tests/, examples/ (demo credentials) and docs/ are excluded on purpose.
@@ -49,6 +49,10 @@ else
   exit 1
 fi
 PKG_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)"
+if [ "$STATE" = release ] && [ "$TAG" != "v$PKG_VERSION" ]; then
+  echo "error: HEAD is tagged $TAG, but pyproject.toml says version $PKG_VERSION (expected tag v$PKG_VERSION)" >&2
+  exit 1
+fi
 
 rm -rf "$OUT"
 mkdir -p "$PKG"
@@ -66,7 +70,7 @@ cp "$HERE/references/"*.md "$PKG/references/"
 for d in stub-skills/*/; do
   d="$(basename "$d")"
   mkdir -p "$PKG/full-skills/$d"
-  cp "$HERE/full-skills/$d/SKILL.md" "$PKG/full-skills/$d/SKILL.md"
+  cp "$HERE/full-skills/$d/"*.md "$PKG/full-skills/$d/"   # SKILL.md and any guides it names
 done
 ! grep -rq '@RELEASE_TAG@' "$PKG" || { echo "error: unreplaced @RELEASE_TAG@" >&2; exit 1; }
 

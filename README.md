@@ -52,11 +52,12 @@ Developer repo → discovery → classification → sanitization → AI workspac
 
 ## Quick Start: ask your AI to install
 
-ai-safe is published on [agensi.io](https://www.agensi.io/skills/ai-safe-setup) as the free
+ai-safe is published on [agensi.io](https://www.agensi.io/skills/ai-safe-setup) as the
 **`ai-safe-setup`** skill. The skill contains ai-safe's complete source code and installer, so you do not
 need to clone anything. It also holds the full instructions that ai-safe's installed skills load.
 
-**1. Add the skill** (or connect your agent to Agensi's MCP server and pick `ai-safe-setup` there):
+**1. Connect your agent to Agensi's MCP server** and pick `ai-safe-setup` there. Keep it connected: the
+installed skills load their full instructions through it. You can also download the skill folder:
 
 ```bash
 mkdir -p ~/.claude/skills && curl -sL https://www.agensi.io/api/install/ai-safe-setup | tar xz -C ~/.claude/skills/
@@ -260,7 +261,7 @@ flowchart LR
 Requirements: Python 3.11+ (3.12+ recommended), Git, and [Gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or later.
 
 ```bash
-git clone https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
+git clone https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe   # private: developers only
 ./install.sh --global                      # per-user: ~/.local/bin/ai-safe + ~/.claude/skills
 ./install.sh --local /path/to/your/project # or: inside one project (.ai-safe/ + .claude/skills)
 ./install.sh --global --php                # PHP projects: add function tracing (tree-sitter)
@@ -425,7 +426,7 @@ secret values.
   any other file (for example after the AI renamed `AGENTS.md`) is blocked (`agent-block-copied`, ERROR).
 - `verify` warns (`agent-rules-modified`) when the rules file or the `AGENTS.md` block is missing or
   modified. Turn both off with `workspace.generate_agent_rules: false`.
-- `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`: stubs of the
+- `.claude/skills/ai-safe-scan`, `-sanitize`, `-review`, `-integrate`, `-security-audit`, `-guide`: stubs of the
   reusable skills. Each keeps its execution boundaries and failure conditions on disk and loads the full
   instructions from Agensi (`full-skills/<name>/SKILL.md` in `ai-safe-setup`).
 - `.claude/settings.json`: `permissions.deny` rules for `.env*`, the marker, the ai-safe state directory,
@@ -453,6 +454,12 @@ speed bump against an agent integrating its own work, not a boundary.
 ---
 
 ## Configuration
+
+> **Developer reference.** This repository is private, and this section is the full reference. Users get
+> the premium guide through the `ai-safe-guide` skill instead: its sources are
+> [`config.md`](packaging/agensi/full-skills/ai-safe-guide/config.md) and
+> [`isolation.md`](packaging/agensi/full-skills/ai-safe-guide/isolation.md). Keep them in sync with
+> `src/ai_safe/config.py` (a test validates every `ai-safe.yaml` snippet in `config.md`).
 
 `ai-safe.yaml` in the repository root, or `-c path`. Every key is validated before execution, and unknown
 keys are errors. Settings that would weaken a mandatory control are rejected: `auto_push: true`,
@@ -548,7 +555,7 @@ stays excluded:
 - `.ai-safe/` (a local install) and `.claude/ai-safe/` are never scanned and never copied. Any workspace
   change under them blocks integration (`ai-safe-install`).
 - ai-safe's own skills (`.claude/skills/ai-safe/`, `ai-safe-scan/`, `ai-safe-sanitize/`, `ai-safe-review/`,
-  `ai-safe-integrate/` and `ai-safe-security-audit/`) are never copied; the workspace regenerates them
+  `ai-safe-integrate/`, `ai-safe-security-audit/` and `ai-safe-guide/`) are never copied; the workspace regenerates them
   from the templates. The scanner skips them only while they are byte-identical to the current template.
   Any other skill, even one named like `ai-safe-deploy`, is a team skill.
 - The team's `.claude/skills/**`, `.claude/commands/**` and `.claude/agents/**` are scanned, redacted and
@@ -851,6 +858,8 @@ manually.
 - **No OS isolation.** Isolation is not enforced by ai-safe itself. An agent running as your user, with
   unrestricted shell access, can read anything you can. Skills, `.claude/settings.json` and the
   agent-environment check are defense in depth only.
+  The `ai-safe-guide` skill's isolation guide walks users through Docker, a devcontainer, a separate user
+  or a VM.
 - **The environment is not sanitized.** Your shell environment (for example `AWS_*` variables) is visible
   to an agent you start yourself. `ai-safe open` and `start --launch` pass only
   `security.launch_env_allowlist` (plus `AI_SAFE_AGENT=1`).

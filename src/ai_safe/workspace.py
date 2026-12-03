@@ -60,6 +60,7 @@ SKILL_NAMES = (
     "ai-safe-review",
     "ai-safe-integrate",
     "ai-safe-security-audit",
+    "ai-safe-guide",
 )
 HISTORY_SUMMARY_FILE = "AI_SAFE_HISTORY.md"
 PLACEHOLDERS_FILE = "AI_SAFE_PLACEHOLDERS.md"

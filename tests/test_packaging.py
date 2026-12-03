@@ -1,7 +1,7 @@
 """The Agensi package (packaging/agensi/build.sh).
 
-The package is one zip: the ai-safe source and installer, the six stubs it installs and the
-six full skills the stubs load. SHA256SUMS lists the install set. An agent that loads the
+The package is one zip: the ai-safe source and installer, the seven stubs it installs and the
+seven full skills the stubs load (with the ai-safe-guide guides). SHA256SUMS lists the install set. An agent that loads the
 skill through the Agensi MCP fetches exactly those files into a temporary directory and
 checks them once, so the test simulates that: copy only the listed files, verify, install.
 """
@@ -9,6 +9,7 @@ checks them once, so the test simulates that: copy only the listed files, verify
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -175,3 +176,58 @@ def test_stubs_say_full_skills_stay_on_agensi(name: str) -> None:
 def test_no_literal_bidi_controls_in_source() -> None:
     for path in (PROJECT_ROOT / "src" / "ai_safe").rglob("*.py"):
         assert path.read_bytes().isascii(), path.relative_to(PROJECT_ROOT)
+
+
+GUIDE_DIR = PROJECT_ROOT / "packaging" / "agensi" / "full-skills" / "ai-safe-guide"
+
+
+def test_guides_ship_on_agensi_only(package: Path, tmp_path: Path) -> None:
+    pkg = package / "ai-safe-setup"
+    for guide in ("config.md", "isolation.md"):
+        assert (pkg / "full-skills" / "ai-safe-guide" / guide).read_bytes() == (GUIDE_DIR / guide).read_bytes()
+        assert f"full-skills/ai-safe-guide/{guide}" in (GUIDE_DIR / "SKILL.md").read_text()
+    assert not [p for p in _sums(pkg) if "full-skills" in p]
+
+
+def test_premium_content_never_trips_the_detector() -> None:
+    files = sorted((PROJECT_ROOT / "packaging" / "agensi" / "full-skills").rglob("*.md"))
+    assert len(files) >= len(SKILL_NAMES) + 2
+    for path in files:
+        assert BuiltinDetector().scan_text(path.read_text(), path.name) == [], path.relative_to(PROJECT_ROOT)
+
+
+def test_config_guide_snippets_are_valid_configuration() -> None:
+    import re
+
+    import yaml
+
+    from ai_safe.config import parse_config
+
+    blocks = re.findall(r"```yaml\n(.*?)```", (GUIDE_DIR / "config.md").read_text(), re.S)
+    checked = 0
+    for block in blocks:
+        data = yaml.safe_load(block)
+        if isinstance(data, dict) and "terms" in data:
+            continue  # ai-safe.terms.yaml, not ai-safe.yaml
+        parse_config(data)  # raises ConfigError on any unknown key or refused value
+        checked += 1
+    assert checked >= 7
+
+
+def test_isolation_guide_never_prints_environment_values() -> None:
+    text = (GUIDE_DIR / "isolation.md").read_text()
+    code = "\n".join(re.findall(r"```(?:bash|dockerfile|json)\n(.*?)```", text, re.S))
+    assert not re.search(r"(^|[|;&]\s*)(env|printenv|set)\s*($|\|)", code, re.M)
+    for forbidden in ("docker.sock:", "--privileged", "--network=host", "-v $HOME", "-v ~/"):
+        assert forbidden not in code, forbidden
+
+
+def test_init_template_lists_the_default_identifier_keys() -> None:
+    # users get no README: the template written by `ai-safe init` must carry the real default list
+    from ai_safe.classifier import DEFAULT_IDENTIFIER_KEYS
+    from ai_safe.config import DEFAULT_CONFIG_YAML
+
+    m = re.search(r"# keys: \[(.*?)\]", DEFAULT_CONFIG_YAML, re.S)
+    assert m
+    listed = [k.strip(" #\n") for k in m.group(1).split(",")]
+    assert listed == list(DEFAULT_IDENTIFIER_KEYS)

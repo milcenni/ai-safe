@@ -65,3 +65,9 @@ Securely deletes the workspace, its pristine snapshot and its credential mapping
 `ai-safe init` writes an `ai-safe.yaml` with defaults. Settings such as `security.fail_closed`
 and `workspace.verify_before_ai_access` exist to protect you. ai-safe rejects configurations
 that weaken them.
+
+For help with the configuration (profiles, false positives, custom rules) or with isolating
+the AI session (Docker, devcontainer, a separate user), ask the AI agent: the `ai-safe-guide`
+skill answers from its premium guides on Agensi. ai-safe cannot stop an agent that runs as
+you from reading your other files, so isolate the session before working on client or
+production code.

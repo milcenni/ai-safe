@@ -115,11 +115,13 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 ```
 
 - **Layout:** source in `src/ai_safe/`, tests in `tests/`. `src/ai_safe/skill_templates/` holds the
-  short skill stubs that `install.sh` and `ai-safe start` write to disk; keep `stub-skills/` an identical copy
-  of them (a test enforces this). The full skills, which the stubs load from Agensi, are in
-  `packaging/agensi/full-skills/`. They are premium: they ship only inside the Agensi package and must
-  never be installed or written to a user's disk. A stub keeps every boundary and failure-condition bullet of its full
-  skill (a test checks this).
+  short skill stubs that `install.sh` and `ai-safe start` write to disk; keep `stub-skills/` an
+  identical copy of them (a test enforces this). The full skills, which the stubs load from Agensi,
+  are in `packaging/agensi/full-skills/` (`ai-safe-guide/` also holds `config.md` and `isolation.md`).
+  They are premium: they ship only inside the Agensi package and must never be installed or written
+  to a user's disk. A stub keeps every boundary and failure-condition bullet of its full skill (a
+  test checks this). Keep `config.md` in step with `src/ai_safe/config.py`: a test validates every
+  `ai-safe.yaml` snippet in it.
 - **Packaging:** `packaging/agensi/build.sh` builds the Agensi upload `dist/agensi/ai-safe-setup.zip`
   from a clean, tagged commit. Keep every file the installer reads plain ASCII: an agent fetching the
   skill through the MCP copies those files as text. Release steps are in `packaging/RELEASE.md`.

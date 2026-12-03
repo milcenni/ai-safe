@@ -5,7 +5,7 @@ Keep real credentials and Git history away from AI coding agents.
 This skill contains the complete **ai-safe** command-line tool (proprietary licence, see
 `LICENSE`) and its installer. Ask your agent to "install ai-safe". It checks the prerequisites,
 verifies the skill's files, asks you where to install, and asks before downloading anything.
-It then installs ai-safe with six companion skills and hands over to you. The installer never
+It then installs ai-safe with seven companion skills and hands over to you. The installer never
 writes into the skill folder.
 
 ## What ai-safe does
@@ -32,7 +32,8 @@ passwords in old commits. ai-safe gives the agent a **sanitized workspace** inst
 
 ## Usage
 
-1. Install this skill, then ask your agent: *"install ai-safe"*.
+1. Connect your agent to the Agensi MCP and pick this skill (or download the skill folder),
+   then ask your agent: *"install ai-safe"*.
 2. Answer its questions: global or local install, consent to download, optional PHP extra.
 3. In a normal terminal, inside the repository you want to protect:
 
@@ -45,6 +46,18 @@ The agent never runs `ai-safe start` for you. If an agent can run commands in yo
 repository, it can already read it.
 
 The full workflow (integrate, resync, cleanup) is in `references/after-install.md`.
+
+Keep the Agensi MCP connected in your AI sessions. The installed skills are short: they load
+their full instructions from this skill through the MCP each time. Without it, they keep only
+their safety boundaries.
+
+## Configuration and isolation help
+
+Ask your agent, for example *"how do I configure ai-safe for this project?"*, *"ai-safe
+replaced something that is not a secret"* or *"run the AI session in Docker"*. The installed
+`ai-safe-guide` skill answers from its premium guides: ready-made `ai-safe.yaml` profiles,
+fixes for false positives and missed secrets, and step-by-step isolation with Docker, a
+devcontainer or a separate user.
 
 ## What this skill does not do
 
@@ -61,8 +74,8 @@ The full workflow (integrate, resync, cleanup) is in `references/after-install.m
 | `SKILL.md` | Agent instructions for installing ai-safe |
 | `install.sh` | Installer (venv, Python dependencies, Gitleaks, skills) |
 | `src/ai_safe/` | ai-safe source code |
-| `stub-skills/` | The six short skills the installer adds to your disk. They load their full instructions from `full-skills/` through the Agensi MCP. |
-| `full-skills/` | The full instructions of the six skills. Premium: they stay on Agensi and are never installed. |
+| `stub-skills/` | The seven short skills the installer adds to your disk. They load their full instructions from `full-skills/` through the Agensi MCP. |
+| `full-skills/` | The full instructions of the seven skills, and the configuration and isolation guides. Premium: they stay on Agensi and are never installed. |
 | `references/after-install.md` | Developer workflow after installation |
 | `SECURITY.md` | Threat model and security notes |
 | `VERSION` | Release tag and commit this package was built from |
@@ -75,4 +88,5 @@ The installer needs this skill's files on disk. If your agent loaded the skill t
 Agensi MCP, it first fetches every file listed in `SHA256SUMS` into a temporary directory,
 checks them all at once, installs from there and deletes the directory. If it cannot fetch a
 file, it asks you to download the skill from agensi.io instead.
+
 Questions and issues: use the skill's page on agensi.io.

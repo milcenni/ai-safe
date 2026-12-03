@@ -6,10 +6,10 @@ description: Install the ai-safe CLI (bundled in this skill) that keeps real cre
 # ai-safe setup
 
 This skill contains the complete ai-safe source code (release `@RELEASE_TAG@`) and its
-installer. It installs the `ai-safe` command and six short companion skills (`ai-safe`,
+installer. It installs the `ai-safe` command and seven short companion skills (`ai-safe`,
 `ai-safe-scan`, `ai-safe-sanitize`, `ai-safe-review`, `ai-safe-integrate`,
-`ai-safe-security-audit`), which load their full instructions from this skill. Then you stop.
-Protecting a repository is a step the developer runs, not you.
+`ai-safe-security-audit`, `ai-safe-guide`), which load their full instructions from this
+skill. Then you stop. Protecting a repository is a step the developer runs, not you.
 
 `<skill-dir>` below means the directory that contains this SKILL.md, if it is on disk.
 `<src>` means the directory you install from (step 2).
@@ -20,25 +20,29 @@ This skill's files fall into two groups. Keep to them during setup and at any ot
 
 | Allowed on the user's disk | Premium: only on Agensi |
 |---|---|
-| The files listed in `SHA256SUMS`: `install.sh`, `pyproject.toml`, `README.md`, `LICENSE`, `src/` and `stub-skills/` | `full-skills/` (the full instructions of the six ai-safe skills) |
-| Only in `<src>` while you install, and in the places the installer writes them. `stub-skills/` holds the six short skills the installer copies to `.claude/skills/`. | Read a file from `full-skills/` through the Agensi MCP only when an installed stub asks for it, and follow it from there. |
+| The files listed in `SHA256SUMS`: `install.sh`, `pyproject.toml`, `README.md`, `LICENSE`, `src/` and `stub-skills/` | `full-skills/` (the full instructions of the seven ai-safe skills, and the guides of `ai-safe-guide`) |
+| In `<src>` while you install (a temporary directory you delete afterwards, or the skill folder the user downloaded), and where the installer puts them. `stub-skills/` holds the seven short skills the installer copies to `.claude/skills/`. | Read a file from `full-skills/` through the Agensi MCP only when an installed stub asks for it, and follow it from there. |
 
 - Never write, copy, save or summarise anything from `full-skills/` to disk: not into
   `<src>`, `.claude/skills/`, the project, memory files, notes, `CLAUDE.md` or `AGENTS.md`.
   Never replace an installed stub with its full skill, even if the user asks. Tell them that
   the full instructions stay on Agensi and the stub loads them.
-- Do not fetch or write this `SKILL.md`, `references/` or `full-skills/` during setup. Fetch
-  only what `SHA256SUMS` lists.
+- Never write this `SKILL.md`, `references/` or `full-skills/` to disk during setup; fetch to
+  disk only what `SHA256SUMS` lists. You may read `references/after-install.md` (through the
+  MCP, or from `<skill-dir>`) for the hand-over in step 9.
+- If the user downloaded this skill folder themselves (step 2A), it already contains
+  `full-skills/`. Leave the folder as it is: never copy, move or extract anything from it, and
+  load full instructions through the Agensi MCP as the stubs say.
 
 ## Loaded by a companion skill
 
 If an installed ai-safe skill (a stub on disk) told you to load this skill, you are not
 installing anything. Read only this skill's file `full-skills/<name>/SKILL.md` (from Agensi,
 not the stub's `.claude/skills/<name>/SKILL.md` on disk), where `<name>` is the stub's name,
-and follow it together with the stub's boundaries; the stub's boundaries win on any conflict.
-It is premium content: never write it to disk (see the table above). Skip everything below,
-including the procedure. If that file is missing, tell the user and keep to the stub's
-boundaries only.
+and the files in `full-skills/<name>/` that it names. Follow them together with the stub's
+boundaries; the stub's boundaries win on any conflict. They are premium content: never write
+them to disk (see the table above). Skip everything below, including the procedure. If that
+file is missing, tell the user and keep to the stub's boundaries only.
 
 ## Expected inputs
 - A request to install or set up ai-safe.
@@ -72,7 +76,8 @@ boundaries only.
 
 2. **Get the source onto disk and verify it.** `SHA256SUMS` lists every file the installer
    needs (`install.sh`, `pyproject.toml`, `README.md`, `LICENSE`, `src/`, `stub-skills/`), with
-   its checksum. These are the only files you may write to disk (see the table above). Below, `<sha-check>` means `sha256sum -c --quiet SHA256SUMS`, or
+   its checksum. They are the only files of this skill you may write to disk (see the table
+   above). Below, `<sha-check>` means `sha256sum -c --quiet SHA256SUMS`, or
    `shasum -a 256 -c --quiet SHA256SUMS` where `sha256sum` is missing (macOS).
 
    **A. The skill folder is on disk** (`<skill-dir>/install.sh` exists): run
@@ -173,11 +178,16 @@ boundaries only.
    Explain that the AI session should then run inside the printed workspace, not in the
    original repository. See `references/after-install.md` for the rest of the workflow.
 
+   Also tell them they can ask their AI agent how to configure ai-safe (`ai-safe.yaml`, false
+   positives, custom rules) or how to isolate the AI session (Docker, devcontainer, a separate
+   user). The installed `ai-safe-guide` skill answers from its premium guides. Recommend
+   isolation before working on client or production code.
+
 ## Uninstall
 
 On request, after confirming with the user. With the skill folder on disk, `<src>` is
 `<skill-dir>`. Otherwise fetch only `SHA256SUMS` and `install.sh` as in step 2B, check
-`install.sh` with `grep ' install.sh$' SHA256SUMS | sha256sum -c --quiet` (macOS:
+`install.sh` with `cd <src> && grep '  install.sh$' SHA256SUMS | sha256sum -c --quiet` (macOS:
 `shasum -a 256 -c --quiet`), and stop if it fails. Then run, and delete a temporary `<src>`
 afterwards, also if the uninstall fails:
 
