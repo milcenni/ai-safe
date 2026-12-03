@@ -178,6 +178,11 @@ SENSITIVE_CONFIG_PATTERNS = (
     ".gitattributes",
     ".gitmodules",
     "Dockerfile",
+    # editor and dev-container config: runs commands on the developer's machine when the
+    # project is opened (devcontainer postCreateCommand, VS Code tasks and launch configs)
+    ".devcontainer/",
+    ".devcontainer.json",
+    ".vscode/",
     "docker-compose*.yml",
     "docker-compose*.yaml",
     "Makefile",

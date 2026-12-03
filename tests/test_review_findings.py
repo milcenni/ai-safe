@@ -152,6 +152,20 @@ def test_gitignore_weakening_blocked(make_repo):
     assert rr.passed and any(i.code == "sensitive-config" for i in rr.issues)
 
 
+@pytest.mark.parametrize("path", [".vscode/tasks.json", ".vscode/launch.json", ".devcontainer/devcontainer.json",
+                                  ".devcontainer.json", "sub/.devcontainer/devcontainer.json"])
+def test_editor_and_devcontainer_config_flagged(make_repo, path):
+    # these run commands on the developer's machine when the project is opened
+    repo = make_repo({path: '{"version": "2.0.0"}\n', "app.py": "x=1\n"})
+    p = prepare(repo)
+    (p.ws / path).write_text('{"version": "2.0.0", "postCreateCommand": "echo hi"}\n')
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert any(i.code == "sensitive-config" and i.path == path for i in rr.issues)
+    (p.ws / path).unlink()  # a deletion is flagged too
+    rr = review_session(p.session, p.cfg, p.scanner)
+    assert any(i.code == "sensitive-config" and i.path == path for i in rr.issues)
+
+
 # 6. terminal control characters -----------------------------------------------
 
 def test_ansi_and_bidi_blocked_and_escaped(make_repo):
