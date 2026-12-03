@@ -616,7 +616,8 @@ def symlink_target_escapes(rel: str, target: str | None, root: Path) -> bool:
 # Terminal-safe display of untrusted text
 # ---------------------------------------------------------------------------
 
-_BIDI = "‎‏‪‫‬‭‮⁦⁧⁨⁩؜"
+# Escaped, so the source holds no literal bidi controls (it must survive being copied as text).
+_BIDI = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u061c"
 _CTRL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f" + _BIDI + "]")
 HIDDEN_CHARS_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f" + _BIDI + "]")
 

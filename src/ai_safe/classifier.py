@@ -94,7 +94,7 @@ def claude_path_policy(rel: str) -> ClaudePath:
 
 def sensitive_match(rel: str, excludes: list[str]) -> str | None:
     """Like :func:`match_exclude`, but the ``.claude/`` pattern does not apply to
-    TEAM and SETTINGS paths. Every other pattern (``.env``, ``*.pem``, …) still does.
+    TEAM and SETTINGS paths. Every other pattern (``.env``, ``*.pem``, ...) still does.
     """
     if claude_path_policy(rel) in (ClaudePath.TEAM, ClaudePath.SETTINGS):
         excludes = [p for p in excludes if p.casefold() != ".claude/"]
