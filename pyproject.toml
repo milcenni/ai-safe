@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=68", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-safe"
-version = "1.0.4"
+version = "1.0.6"
 description = "Keep real credentials and Git history away from AI coding agents: scan, sanitize, verify, review and integrate."
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
 # The specification targets Python 3.12+. The code is 3.12-compatible and is
 # tested on 3.11 because that was the newest interpreter available at build time.
 requires-python = ">=3.11"

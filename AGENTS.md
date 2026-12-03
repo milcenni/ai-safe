@@ -28,7 +28,15 @@ documentation examples as exposures.
 
 ## 2. Installing ai-safe for a user
 
-Follow these steps in order, and ask the user before each decision. Never assume consent.
+This repository is ai-safe's private development repository. Users install ai-safe through the
+`ai-safe-setup` skill on Agensi, which bundles the source and the installer. When the agent loaded the
+skill through the Agensi MCP, it fetches every file listed in the skill's `SHA256SUMS` into a temporary
+directory, checks them all at once, and installs from there. When a user asks you to install ai-safe, use
+that skill.
+
+Run `./install.sh` from this checkout only for development, for example to test the installer or the
+current source. Then follow these steps in order, and ask the user before each decision. Never assume
+consent.
 
 1. **Ask where to install.**
    - **Global:** for the user's account. Installs `~/.local/share/ai-safe`, `~/.local/bin/ai-safe` and
@@ -73,7 +81,7 @@ Follow these steps in order, and ask the user before each decision. Never assume
    /path/to/project/.ai-safe/bin/ai-safe version   # local
    ```
 
-   Expected output: `ai-safe 1.0.4  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
+   Expected output: `ai-safe 1.0.6  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
    that ai-safe will refuse to scan until Gitleaks is installed or they deliberately set
    `scanner.engine: builtin`.
 7. **Explain the next step and hand over.** The user runs `ai-safe start` and then `ai-safe open`
@@ -106,8 +114,15 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest -q          # set AI_SAFE_GITLEAKS=/path/to/gitleaks to include gitleaks tests
 ```
 
-- **Layout:** source in `src/ai_safe/`, tests in `tests/`, skills in `src/ai_safe/skill_templates/`.
-  Keep `skills/` an identical copy of the skill templates; a test enforces this.
+- **Layout:** source in `src/ai_safe/`, tests in `tests/`. `src/ai_safe/skill_templates/` holds the
+  short skill stubs that `install.sh` and `ai-safe start` write to disk; keep `stub-skills/` an identical copy
+  of them (a test enforces this). The full skills, which the stubs load from Agensi, are in
+  `packaging/agensi/full-skills/`. They are premium: they ship only inside the Agensi package and must
+  never be installed or written to a user's disk. A stub keeps every boundary and failure-condition bullet of its full
+  skill (a test checks this).
+- **Packaging:** `packaging/agensi/build.sh` builds the Agensi upload `dist/agensi/ai-safe-setup.zip`
+  from a clean, tagged commit. Keep every file the installer reads plain ASCII: an agent fetching the
+  skill through the MCP copies those files as text. Release steps are in `packaging/RELEASE.md`.
 - **Tests use synthetic credentials only.** Generate random credential-shaped values at runtime (see
   `tests/conftest.py::Fake`). Never commit real credentials, and never write literal credential-shaped
   strings into source, docs or skills; a test scans the skills.

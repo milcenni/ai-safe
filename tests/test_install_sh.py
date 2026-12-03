@@ -52,7 +52,7 @@ def _source_copy(dest: Path) -> Path:
     for name in ("install.sh", "pyproject.toml", "README.md", "LICENSE"):
         shutil.copy2(PROJECT_ROOT / name, src / name)
     shutil.copytree(PROJECT_ROOT / "src", src / "src", ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
-    shutil.copytree(PROJECT_ROOT / "skills", src / "skills")
+    shutil.copytree(PROJECT_ROOT / "stub-skills", src / "stub-skills")
     return src
 
 

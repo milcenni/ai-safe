@@ -2,11 +2,11 @@
 
 Keep real credentials and Git history away from AI coding agents.
 
-This skill contains the complete **ai-safe** command-line tool (MIT license) and its installer.
-Ask your agent to "install ai-safe". It checks the prerequisites, verifies the skill's files,
-asks you where to install, and asks before downloading anything. It then installs ai-safe
-with six companion skills and hands over to you. The installer never writes into the skill
-folder.
+This skill contains the complete **ai-safe** command-line tool (proprietary licence, see
+`LICENSE`) and its installer. Ask your agent to "install ai-safe". It checks the prerequisites,
+verifies the skill's files, asks you where to install, and asks before downloading anything.
+It then installs ai-safe with six companion skills and hands over to you. The installer never
+writes into the skill folder.
 
 ## What ai-safe does
 
@@ -61,14 +61,18 @@ The full workflow (integrate, resync, cleanup) is in `references/after-install.m
 | `SKILL.md` | Agent instructions for installing ai-safe |
 | `install.sh` | Installer (venv, Python dependencies, Gitleaks, skills) |
 | `src/ai_safe/` | ai-safe source code |
-| `skills/` | The six skills the installer adds |
+| `stub-skills/` | The six short skills the installer adds to your disk. They load their full instructions from `full-skills/` through the Agensi MCP. |
+| `full-skills/` | The full instructions of the six skills. Premium: they stay on Agensi and are never installed. |
 | `references/after-install.md` | Developer workflow after installation |
 | `SECURITY.md` | Threat model and security notes |
 | `VERSION` | Release tag and commit this package was built from |
-| `SHA256SUMS` | Checksums of every file. The agent verifies them before installing. |
+| `SHA256SUMS` | Checksums of every file the installer needs. The agent verifies them before installing. |
+| `LICENSE` | Licence |
 
 To check the folder yourself: `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
 
-The installer needs this skill's files on disk. If your agent loads only the instructions
-(for example through an MCP server), it asks you to download the skill from agensi.io first.
+The installer needs this skill's files on disk. If your agent loaded the skill through the
+Agensi MCP, it first fetches every file listed in `SHA256SUMS` into a temporary directory,
+checks them all at once, installs from there and deletes the directory. If it cannot fetch a
+file, it asks you to download the skill from agensi.io instead.
 Questions and issues: use the skill's page on agensi.io.

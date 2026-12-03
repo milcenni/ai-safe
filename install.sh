@@ -204,12 +204,12 @@ chmod 0755 "$WRAPPER"
 
 # -------------------------------------------------------------- skills ----
 for s in "${SKILLS[@]}"; do
-  if [ -e "$SKILLS_ROOT/.claude/skills/$s" ] && [ "$FORCE" -ne 1 ] && ! cmp -s "$SRC_DIR/skills/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"; then
+  if [ -e "$SKILLS_ROOT/.claude/skills/$s" ] && [ "$FORCE" -ne 1 ] && ! cmp -s "$SRC_DIR/stub-skills/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"; then
     warn "skill $s exists and differs - keeping yours (use --force to overwrite)"
     continue
   fi
   mkdir -p "$SKILLS_ROOT/.claude/skills/$s"
-  install -m 0644 "$SRC_DIR/skills/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"
+  install -m 0644 "$SRC_DIR/stub-skills/$s/SKILL.md" "$SKILLS_ROOT/.claude/skills/$s/SKILL.md"
 done
 say "skills installed in $SKILLS_ROOT/.claude/skills/"
 

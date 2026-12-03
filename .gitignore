@@ -13,3 +13,6 @@ dist/
 specs/
 docs/superpowers/
 docs/video/
+
+# working copies of the former public repositories (v1.0.5), each with its own .git
+github-repo/
