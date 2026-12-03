@@ -178,3 +178,23 @@ def test_self_static_and_exact_class_calls_still_traced():
     text2 = f"<?php\nclass Db {{\n  static function open($u, $p) {{ return mysqli_connect('db', $u, $p); }}\n}}\nDb::open('{u2}', '{p2}');\n"
     assert secrets({"a.php": text}) == {u, p}
     assert secrets({"b.php": text2}) == {u2, p2}
+
+
+@pytest.mark.parametrize(("raw", "want"), [("on", "on"), ("off", "off"), ('"on"', "on"), ('"off"', "off"), ("auto", "auto")])
+def test_php_dataflow_accepts_bare_yaml_on_off(raw, want):
+    # YAML 1.1 reads a bare on/off as true/false; users write it that way from the docs
+    import yaml
+
+    from ai_safe.config import parse_config
+
+    assert parse_config(yaml.safe_load(f"scanner:\n  php_dataflow: {raw}\n")).scanner.php_dataflow == want
+
+
+def test_php_dataflow_still_rejects_other_values():
+    import yaml
+
+    from ai_safe.config import ConfigError, parse_config
+
+    for raw in ("maybe", "1", "always"):  # yes/no are YAML booleans too, so they map to on/off
+        with pytest.raises(ConfigError):
+            parse_config(yaml.safe_load(f"scanner:\n  php_dataflow: {raw}\n"))

@@ -138,6 +138,16 @@ class ScannerConfig(_Strict):
     # auto: on, functions only when tree-sitter is installed; on: require it; off: disabled.
     php_dataflow: Literal["auto", "on", "off"] = "auto"
 
+    @field_validator("php_dataflow", mode="before")
+    @classmethod
+    def _php_dataflow_yaml_bool(cls, v: object) -> object:
+        # YAML 1.1 reads a bare on/off as true/false; accept what the user meant.
+        if v is True:
+            return "on"
+        if v is False:
+            return "off"
+        return v
+
     @field_validator("history_log_opts")
     @classmethod
     def _log_opts(cls, v: str) -> str:
@@ -452,7 +462,11 @@ sanitization:
     include_default_usernames: false   # true = also root, admin, postgres, sa, ...
   identifiers:               # client / tenant / account IDs, publishable keys, phone numbers
     enabled: true
-    # keys: [client_id, tenant_id, account_sid, ...]   # default list: see README
+    # keys replaces the whole default list below; keep the ones you still want:
+    # keys: [client_id, app_id, application_id, tenant_id, subscription_id, account_sid,
+    #        messaging_service_sid, merchant_id, project_id, location_id, webhook_id, chat_id,
+    #        keypair_id, public_key, publishable_key, site_key, tracking_id, account_number,
+    #        meter_number, account_id, sid]
   infrastructure:            # internal hosts, domains, IPs, buckets -> ${AI_SAFE_HOST_...} (restored on integrate)
     enabled: true
     mode: placeholder        # placeholder | pseudonym
