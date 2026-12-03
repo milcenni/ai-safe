@@ -32,8 +32,8 @@ passwords in old commits. ai-safe gives the agent a **sanitized workspace** inst
 
 ## Usage
 
-1. Connect your agent to the Agensi MCP and pick this skill (or download the skill folder),
-   then ask your agent: *"install ai-safe"*.
+1. Connect your agent to the Agensi MCP and pick this skill, then ask your agent:
+   *"install ai-safe"*. Install through the MCP only; there is no need to download the skill.
 2. Answer its questions: global or local install, consent to download, optional PHP extra.
 3. In a normal terminal, inside the repository you want to protect:
 
@@ -82,11 +82,9 @@ devcontainer or a separate user.
 | `SHA256SUMS` | Checksums of every file the installer needs. The agent verifies them before installing. |
 | `LICENSE` | Licence |
 
-To check the folder yourself: `sha256sum -c SHA256SUMS` (macOS: `shasum -a 256 -c SHA256SUMS`).
-
-The installer needs this skill's files on disk. If your agent loaded the skill through the
-Agensi MCP, it first fetches every file listed in `SHA256SUMS` into a temporary directory,
-checks them all at once, installs from there and deletes the directory. If it cannot fetch a
-file, it asks you to download the skill from agensi.io instead.
+The installer needs its files on disk. Your agent fetches every file listed in `SHA256SUMS`
+through the Agensi MCP into a temporary directory, checks them all at once, installs from
+there and deletes the directory. Nothing else from this skill is written to your disk. If a
+file cannot be fetched, the agent stops and asks you to check the Agensi MCP connection.
 
 Questions and issues: use the skill's page on agensi.io.

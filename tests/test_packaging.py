@@ -231,3 +231,18 @@ def test_init_template_lists_the_default_identifier_keys() -> None:
     assert m
     listed = [k.strip(" #\n") for k in m.group(1).split(",")]
     assert listed == list(DEFAULT_IDENTIFIER_KEYS)
+
+
+def test_docs_point_only_to_the_mcp_install() -> None:
+    # a downloaded skill folder contains full-skills/ (premium), so nothing may recommend it
+    agensi = PROJECT_ROOT / "packaging" / "agensi"
+    docs = [PROJECT_ROOT / "README.md", agensi / "README.md", agensi / "SKILL.md",
+            agensi / "references" / "after-install.md", agensi / "listing-example-output.md"]
+    for doc in docs:
+        text = doc.read_text()
+        assert "api/install" not in text, doc.name
+        assert "download the `ai-safe-setup` skill" not in text, doc.name
+        assert "~/.claude/skills/ai-safe-setup" not in text, doc.name
+    setup = (agensi / "SKILL.md").read_text()
+    assert "**A. Through the Agensi MCP (the normal case):**" in setup
+    assert "Never suggest downloading the skill folder" in setup

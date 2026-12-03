@@ -21,7 +21,7 @@ This skill's files fall into two groups. Keep to them during setup and at any ot
 | Allowed on the user's disk | Premium: only on Agensi |
 |---|---|
 | The files listed in `SHA256SUMS`: `install.sh`, `pyproject.toml`, `README.md`, `LICENSE`, `src/` and `stub-skills/` | `full-skills/` (the full instructions of the seven ai-safe skills, and the guides of `ai-safe-guide`) |
-| In `<src>` while you install (a temporary directory you delete afterwards, or the skill folder the user downloaded), and where the installer puts them. `stub-skills/` holds the seven short skills the installer copies to `.claude/skills/`. | Read a file from `full-skills/` through the Agensi MCP only when an installed stub asks for it, and follow it from there. |
+| In `<src>` while you install (a temporary directory you delete afterwards), and where the installer puts them. `stub-skills/` holds the seven short skills the installer copies to `.claude/skills/`. | Read a file from `full-skills/` through the Agensi MCP only when an installed stub asks for it, and follow it from there. |
 
 - Never write, copy, save or summarise anything from `full-skills/` to disk: not into
   `<src>`, `.claude/skills/`, the project, memory files, notes, `CLAUDE.md` or `AGENTS.md`.
@@ -30,9 +30,10 @@ This skill's files fall into two groups. Keep to them during setup and at any ot
 - Never write this `SKILL.md`, `references/` or `full-skills/` to disk during setup; fetch to
   disk only what `SHA256SUMS` lists. You may read `references/after-install.md` (through the
   MCP, or from `<skill-dir>`) for the hand-over in step 9.
-- If the user downloaded this skill folder themselves (step 2A), it already contains
-  `full-skills/`. Leave the folder as it is: never copy, move or extract anything from it, and
-  load full instructions through the Agensi MCP as the stubs say.
+- Install through the Agensi MCP (step 2A). Never ask or advise the user to download this
+  skill's folder: a downloaded folder contains `full-skills/`. If one is already on disk (step
+  2B), leave it as it is: never copy, move or extract anything from it, and load full
+  instructions through the Agensi MCP as the stubs say.
 
 ## Loaded by a companion skill
 
@@ -80,12 +81,8 @@ file is missing, tell the user and keep to the stub's boundaries only.
    above). Below, `<sha-check>` means `sha256sum -c --quiet SHA256SUMS`, or
    `shasum -a 256 -c --quiet SHA256SUMS` where `sha256sum` is missing (macOS).
 
-   **A. The skill folder is on disk** (`<skill-dir>/install.sh` exists): run
-   `cd <skill-dir> && <sha-check>`. If any file fails, stop and tell the user the skill folder
-   was modified. Do not install. Otherwise `<src>` is `<skill-dir>`; go to step 3.
-
-   **B. You loaded this skill through the Agensi MCP** (no folder on disk): fetch the files
-   from this skill into a new temporary directory, all of them first, then verify once.
+   **A. Through the Agensi MCP (the normal case):** fetch the files from this skill into a new
+   temporary directory, all of them first, then verify once.
 
    1. Create the directory and remember the path it prints. It is `<src>`:
 
@@ -107,9 +104,15 @@ file is missing, tell the user and keep to the stub's boundaries only.
       more. If it still fails, delete `<src>` (`rm -rf -- <src>`) and stop (see the failure
       conditions).
 
-   If the MCP cannot give you a listed file, delete `<src>` and stop. Tell the user to
-   download the `ai-safe-setup` skill from agensi.io into their skills directory (for example
-   `~/.claude/skills/ai-safe-setup/`), start a new session, and ask again.
+   If the MCP cannot give you a listed file, delete `<src>` and stop. Tell the user to check
+   that the Agensi MCP is connected and signed in with access to `ai-safe-setup`, then ask
+   again. Never suggest downloading the skill folder, and never fetch ai-safe from anywhere
+   else.
+
+   **B. Only if this skill's folder is already on disk** (`<skill-dir>/install.sh` exists, for
+   example because the user downloaded it earlier): run `cd <skill-dir> && <sha-check>`. If any
+   file fails, stop and tell the user the skill folder was modified. Do not install. Otherwise
+   `<src>` is `<skill-dir>`. Do not recommend this way to anyone: it puts `full-skills/` on disk.
 
 3. **Ask where to install.**
    - **Global** (for the user's account): `~/.local/share/ai-safe`, `~/.local/bin/ai-safe`,
@@ -143,7 +146,7 @@ file is missing, tell the user and keep to the stub's boundaries only.
    ```
 
    Add `--php` or `--no-gitleaks` as agreed. Use `--force` only if the user wants to
-   reinstall over an existing installation. If `<src>` is a temporary directory from step 2B,
+   reinstall over an existing installation. If `<src>` is a temporary directory from step 2A,
    delete it now (`rm -rf -- <src>`), also if the installer failed. Never delete `<skill-dir>`.
 
 7. **Project settings (ask first).**
@@ -185,8 +188,8 @@ file is missing, tell the user and keep to the stub's boundaries only.
 
 ## Uninstall
 
-On request, after confirming with the user. With the skill folder on disk, `<src>` is
-`<skill-dir>`. Otherwise fetch only `SHA256SUMS` and `install.sh` as in step 2B, check
+On request, after confirming with the user. Fetch only `SHA256SUMS` and `install.sh` as in
+step 2A (or, with the skill folder already on disk, `<src>` is `<skill-dir>`), check
 `install.sh` with `cd <src> && grep '  install.sh$' SHA256SUMS | sha256sum -c --quiet` (macOS:
 `shasum -a 256 -c --quiet`), and stop if it fails. Then run, and delete a temporary `<src>`
 afterwards, also if the uninstall fails:
@@ -198,8 +201,8 @@ bash <src>/install.sh --uninstall --local /path/to/project
 
 ## Failure conditions: stop and tell the user
 - Unsupported OS (not Linux/macOS), Python older than 3.11, or missing Git or curl.
-- `SHA256SUMS` verification fails (after the one re-fetch in step 2B), or a listed file cannot
-  be found on disk or fetched through the MCP: name the files that failed, never patch them,
+- `SHA256SUMS` verification fails (after the one re-fetch in step 2A), or a listed file cannot
+  be fetched through the MCP (or found on disk): name the files that failed, never patch them,
   and never fetch ai-safe from anywhere else.
 - The user does not consent to downloads (the installer then installs nothing).
 - `install.sh` exits with an error: show the error line, do not retry with different flags

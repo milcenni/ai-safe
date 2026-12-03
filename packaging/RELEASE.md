@@ -39,10 +39,11 @@ The script never commits, tags or pushes. The developer does that.
 
 4. **Upload** `ai-safe-setup.zip` to the `ai-safe-setup` listing on Agensi.
 
-5. **Test on a clean machine**, both ways:
-   - skill folder on disk: the agent runs `sha256sum -c` in the skill folder and installs;
-   - Agensi MCP only: the agent fetches every file in `SHA256SUMS` into a temporary directory,
-     runs one checksum check, installs, and deletes the directory.
+5. **Test on a clean machine** through the Agensi MCP (the only documented way): the agent
+   fetches every file in `SHA256SUMS` into a temporary directory, runs one checksum check,
+   installs, and deletes the directory. Also check the fallback once: with the skill folder
+   already on disk, the agent runs `sha256sum -c` there and installs, and does not copy
+   anything out of `full-skills/`.
 
    Then check that `ai-safe version` shows the new version, that an installed stub loads its
    full skill (`get_skill ai-safe-setup`, file `full-skills/<name>/SKILL.md`), and that

@@ -57,11 +57,8 @@ ai-safe is published on [agensi.io](https://www.agensi.io/skills/ai-safe-setup) 
 need to clone anything. It also holds the full instructions that ai-safe's installed skills load.
 
 **1. Connect your agent to Agensi's MCP server** and pick `ai-safe-setup` there. Keep it connected: the
-installed skills load their full instructions through it. You can also download the skill folder:
-
-```bash
-mkdir -p ~/.claude/skills && curl -sL https://www.agensi.io/api/install/ai-safe-setup | tar xz -C ~/.claude/skills/
-```
+installed skills load their full instructions through it. Install only through the MCP: a downloaded skill
+folder would put the premium instructions (`full-skills/`) on your disk.
 
 **2. Open your AI coding agent** in the project you want to protect (start a new session so the skill
 loads) and paste this prompt:
@@ -72,9 +69,9 @@ loads) and paste this prompt:
 > me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
 > (`--php`). Install only from the skill's own files: if they are not available, stop and ask me.
 
-The skill verifies its files (`SHA256SUMS`) and asks before every download. If your agent loaded the
-skill through Agensi's MCP server, it first fetches every installer file listed in `SHA256SUMS` into a
-temporary directory, checks them all at once, installs, and deletes the directory. Then run
+The skill asks before every download. Through Agensi's MCP server, the agent fetches every installer file
+listed in `SHA256SUMS` into a temporary directory, checks them all at once, installs, and deletes the
+directory. Then run
 `ai-safe start` and `ai-safe open` yourself in a normal terminal.
 
 Those two commands are yours, not the agent's: `start` reads your real repository, and `open` starts the AI
