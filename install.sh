@@ -144,7 +144,7 @@ rm -rf "$VENV"
 "$PY" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --quiet --upgrade pip
 # Build from a temporary copy: pip builds setuptools projects in place, and the source tree
-# may be read-only or shared (for example when ai-safe is installed from a skill folder).
+# may be read-only or shared.
 BUILD_SRC="$(mktemp -d)"
 cp -R "$SRC_DIR/pyproject.toml" "$SRC_DIR/README.md" "$SRC_DIR/src" "$BUILD_SRC/"
 [ -f "$SRC_DIR/LICENSE" ] && cp "$SRC_DIR/LICENSE" "$BUILD_SRC/"

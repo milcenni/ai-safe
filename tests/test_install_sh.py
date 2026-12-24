@@ -1,7 +1,6 @@
 """install.sh must not write build artefacts into its own source tree.
 
-When ai-safe is distributed as a skill (for example on agensi.io), install.sh runs from
-the skill folder, which may be read-only or shared. pip builds setuptools projects in
+install.sh may run from a read-only or shared copy of the source. pip builds setuptools projects in
 place, so the installer has to build from a temporary copy. Python and pip are stubbed:
 the test runs offline and only checks what install.sh hands to pip.
 """
