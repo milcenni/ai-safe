@@ -93,9 +93,12 @@ def _unquote_path(p: str) -> str:
 def parse_added_chunks(diff: str) -> Iterator[AddedChunk]:
     """Parse ``git diff -U0`` / ``git log -p -U0`` output into added-line chunks.
 
-    Commits are delimited by lines of the form ``\\x00commit <sha>``."""
+    Commits are delimited by lines of the form ``\\x00commit <sha>``. ``+++`` names the file only
+    in a file header, before the first hunk: inside a hunk it is an added line starting with ``++``,
+    which must not change the path (the scanner skips ai-safe's install dirs by path)."""
     commit: str | None = None
     path: str | None = None
+    in_header = False
     new_line = 0
     chunk: AddedChunk | None = None
     for raw in diff.split("\n"):
@@ -106,13 +109,14 @@ def parse_added_chunks(diff: str) -> Iterator[AddedChunk]:
             commit = raw.split(" ", 1)[1].strip()
             path = None
             continue
-        if raw.startswith("diff --git "):
+        if raw.startswith(("diff --git ", "diff --cc ", "diff --combined ")):  # --cc: unmerged files
             if chunk:
                 yield chunk
                 chunk = None
             path = None
+            in_header = True
             continue
-        if raw.startswith("+++ "):
+        if in_header and raw.startswith("+++ "):
             target = raw[4:]
             if target == "/dev/null":
                 path = None
@@ -122,6 +126,8 @@ def parse_added_chunks(diff: str) -> Iterator[AddedChunk]:
             continue
         if raw.startswith("--- "):
             continue
+        if raw.startswith("@@"):  # also "@@@" of a combined diff
+            in_header = False
         m = _HUNK_RE.match(raw)
         if m:
             if chunk:

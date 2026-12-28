@@ -525,8 +525,9 @@ patterns match any path component.
 **The `.claude/` directory.** A few team paths are carved out of the `.claude/` exclusion; everything else
 stays excluded:
 
-- `.ai-safe/` (a local install) and `.claude/ai-safe/` are never scanned and never copied. Any workspace
-  change under them blocks integration (`ai-safe-install`).
+- `.ai-safe/` (a local install) and `.claude/ai-safe/` in the repository root are never scanned, also not in
+  Git history, and never copied. A credential you commit there is not reported. Any workspace change under
+  them blocks integration (`ai-safe-install`).
 - ai-safe's own skills (`.claude/skills/ai-safe/`, `ai-safe-scan/`, `ai-safe-sanitize/`, `ai-safe-review/`,
   `ai-safe-integrate/` and `ai-safe-security-audit/`) are never copied; the workspace regenerates them
   from the templates. The scanner skips them only while they are byte-identical to the current template.

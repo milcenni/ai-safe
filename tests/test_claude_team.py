@@ -1,15 +1,17 @@
 """`.claude/` path policy and scanner skips for ai-safe's own install and skills."""
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from ai_safe.classifier import ClaudePath, claude_path_policy, is_pristine_ai_safe_skill, sensitive_match
 from ai_safe.config import AISafeConfig
+from ai_safe.git_history import unstaged_added_chunks
 from ai_safe.scanner import Scanner
 from ai_safe.workspace import claude_settings, merge_claude_settings, skill_template
-from conftest import builtin_config, prepare
+from conftest import PROJECT_ROOT, builtin_config, git, prepare, write
 
 SALT = b"s" * 32
 
@@ -70,6 +72,73 @@ def test_scanner_skips_install_dirs_and_pristine_skills(make_repo, fake):
     })
     r = Scanner(builtin_config(scanner__scan_git_history=False), SALT).scan(repo)
     assert {f.file for f in r.findings} == {".claude/skills/ai-safe-scan/SKILL.md"}
+
+
+@pytest.mark.parametrize("engine", ["builtin", "gitleaks"])
+@pytest.mark.parametrize("location", ["staged", "unstaged", "history"])
+def test_install_dirs_skipped_in_diffs_and_history(make_repo, fake, request, engine, location):
+    names = (".ai-safe/lib.py", ".claude/ai-safe/x.py", "app.py")
+    repo = make_repo({n: "x = 1\n" for n in names})
+    write(repo, {n: f'TOKEN = "{fake.github()}"\n' for n in names})
+    if location != "unstaged":
+        git(repo, "add", "-A")
+    if location == "history":
+        git(repo, "commit", "-q", "-m", "add")
+        git(repo, "rm", "-rq", *names)
+        git(repo, "commit", "-q", "-m", "remove")
+    cfg = builtin_config()
+    if engine == "gitleaks":
+        request.getfixturevalue("gitleaks_bin")
+        cfg.scanner.engine, cfg.scanner.builtin_rules = "gitleaks", False
+    found = [f for f in Scanner(cfg, SALT).scan(repo).findings if f.location.value == location]
+    assert {f.file for f in found} == {"app.py"}  # the project's own file is still reported
+
+
+def test_nested_install_dir_in_history_still_scanned(make_repo, fake):
+    repo = make_repo({"sub/.ai-safe/lib.py": f'TOKEN = "{fake.github()}"\n', "app.py": "x = 1\n"})
+    git(repo, "rm", "-rq", "sub")
+    git(repo, "commit", "-q", "-m", "remove")
+    r = Scanner(builtin_config(), SALT).scan(repo)
+    assert {f.file for f in r.findings} == {"sub/.ai-safe/lib.py"}
+
+
+def test_committed_install_does_not_fail_verification(make_repo):
+    # ai-safe's source names its categories (JWT_SECRET = "JWT_SECRET"); read from history as
+    # credentials, they matched the generated ai-safe-scan skill and start deleted the workspace
+    source = (PROJECT_ROOT / "src" / "ai_safe" / "models.py").read_text(encoding="utf-8")
+    repo = make_repo({".ai-safe/venv/lib/ai_safe/models.py": source, "app.py": "x = 1\n"})
+    git(repo, "rm", "-rq", "--cached", ".ai-safe")
+    write(repo, {".gitignore": ".ai-safe/\n"})
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "untrack ai-safe")
+    p = prepare(repo)
+    assert p.verification.passed, [(i.code, i.path) for i in p.verification.issues]
+
+
+def test_added_line_cannot_spoof_install_path(make_repo, fake):
+    # in a diff, the added line "++ b/.ai-safe/x" reads "+++ b/.ai-safe/x", like a file header
+    repo = make_repo({"app.py": f'++ b/.ai-safe/x\nTOKEN = "{fake.github()}"\n'})
+    git(repo, "rm", "-q", "app.py")
+    git(repo, "commit", "-q", "-m", "remove")
+    r = Scanner(builtin_config(), SALT).scan(repo)
+    assert {(f.file, f.line) for f in r.findings} == {("app.py", 2)}
+
+
+def test_unmerged_file_diff_keeps_its_own_path(make_repo):
+    # during a merge conflict git prints "diff --cc" and "@@@" hunks instead of "diff --git" / "@@"
+    repo = make_repo({".ai-safe/x": "a\n", "app.py": "base\n"})
+    git(repo, "checkout", "-q", "-b", "other")
+    write(repo, {"app.py": "other\n"})
+    git(repo, "commit", "-q", "-am", "other")
+    git(repo, "checkout", "-q", "-")
+    write(repo, {"app.py": "mine\n"})
+    git(repo, "commit", "-q", "-am", "mine")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(repo, "merge", "other")
+    write(repo, {".ai-safe/x": "b\n", "app.py": "+ b/.ai-safe/x\nresolved\n"})
+    chunks = list(unstaged_added_chunks(repo))
+    assert {c.path for c in chunks} == {".ai-safe/x", "app.py"}
+    assert any("resolved" in c.text for c in chunks if c.path == "app.py")
 
 
 def _entry(p, rel):

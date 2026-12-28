@@ -183,6 +183,15 @@ class Scanner:
         return data.decode("utf-8")
 
     @staticmethod
+    def _in_install_dir(rel: str) -> bool:
+        """``rel`` is in ai-safe's own install dirs (``.ai-safe/``, ``.claude/ai-safe/`` at the root).
+
+        Used for diffs and history, where only the path is known: a committed install holds
+        ai-safe's source, whose rule and category names look like credentials.
+        """
+        return claude_path_policy(rel) is ClaudePath.INSTALL
+
+    @staticmethod
     def _skip(root: Path, rel: str) -> bool:
         """ai-safe's own install dirs and unmodified ai-safe skills are not scanned.
 
@@ -300,18 +309,26 @@ class Scanner:
             # 2. Staged changes (index content)
             if self.cfg.scanner.scan_staged:
                 for chunk in gh.staged_added_chunks(root):
+                    if self._in_install_dir(chunk.path):
+                        continue
                     findings.extend(self.detect_text(chunk.text, chunk.path, Location.STAGED, line_offset=chunk.start_line - 1))
                 if self.gitleaks:
                     for rec in self.gitleaks.scan_staged(root):
+                        if self._in_install_dir(rec["File"]):
+                            continue
                         f = self.from_gitleaks(rec, Location.STAGED)
                         if f:
                             findings.append(f)
             # 3. Unstaged changes (worktree vs index)
             if self.cfg.scanner.scan_unstaged:
                 for chunk in gh.unstaged_added_chunks(root):
+                    if self._in_install_dir(chunk.path):
+                        continue
                     findings.extend(self.detect_text(chunk.text, chunk.path, Location.UNSTAGED, line_offset=chunk.start_line - 1))
                 if self.gitleaks:
                     for rec in self.gitleaks.scan_unstaged(root):
+                        if self._in_install_dir(rec["File"]):
+                            continue
                         f = self.from_gitleaks(rec, Location.UNSTAGED)
                         if f:
                             findings.append(f)
@@ -321,6 +338,8 @@ class Scanner:
                 result.history_commits = gh.history_stats(root).commits
                 opts = self.cfg.scanner.history_log_opts
                 for chunk in gh.history_added_chunks(root, opts, timeout=self.cfg.scanner.timeout_seconds):
+                    if self._in_install_dir(chunk.path):
+                        continue
                     findings.extend(self.detect_text(chunk.text, chunk.path, Location.HISTORY,
                                                      line_offset=chunk.start_line - 1, commit=(chunk.commit or "")[:12] or None))
                 if self.cfg.scanner.scan_commit_messages:
@@ -328,6 +347,8 @@ class Scanner:
                         findings.extend(self.detect_text(msg, "<commit-message>", Location.HISTORY, commit=sha[:12]))
                 if self.gitleaks:
                     for rec in self.gitleaks.scan_git(root, opts):
+                        if self._in_install_dir(rec["File"]):
+                            continue
                         f = self.from_gitleaks(rec, Location.HISTORY)
                         if f:
                             findings.append(f)
