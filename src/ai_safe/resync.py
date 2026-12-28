@@ -16,10 +16,11 @@ from pathlib import Path
 
 from ai_safe.config import AISafeConfig
 from ai_safe.credential_map import CredentialMap
+from ai_safe.diagnostics import annotate_origins
 from ai_safe.patch_manager import FileChange
 from ai_safe.review import agents_block_only, is_tool_metadata, workspace_changes
 from ai_safe.sanitizer import Sanitizer
-from ai_safe.scanner import Scanner
+from ai_safe.scanner import Scanner, ScanResult
 from ai_safe.security import (
     MARKER_FILE,
     WORKSPACE_PREFIX,
@@ -50,6 +51,7 @@ class ResyncResult:
     ok: bool
     reason: str | None
     verification: VerificationReport | None
+    scan: ScanResult | None = None
 
 
 def pending_changes(session: Session) -> list[FileChange]:
@@ -167,6 +169,7 @@ def resync(
         vr = verify_workspace(stage_ws, cfg, scanner, original_repo=session.repo_path, fingerprints=cmap.fingerprints(),
                               terms=terms, own_tokens=own_tokens)
         if not vr.passed:
+            annotate_origins(vr.issues, cmap, scan.public()["findings"], terms)
             return ResyncResult(False, "verification failed", vr)
 
         # The AI may have kept working while we staged: re-check right before the swap.
@@ -207,7 +210,7 @@ def resync(
         session.history_only_secrets = staging.history_only_secrets
         session.save()
         secure_remove_tree(session.integrated_dir)  # the new snapshot contains the integrated files
-        return ResyncResult(True, None, vr)
+        return ResyncResult(True, None, vr, scan)
     finally:
         if stage_ws is not None:
             secure_remove_tree(stage_ws)

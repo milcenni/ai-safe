@@ -239,6 +239,7 @@ flowchart LR
 | `patch_manager.py` | Change collection, hunks, mapping hunks from the snapshot onto the original |
 | `review.py` | AI change review and integration plan |
 | `integration.py` | Controlled, patch-based application to the original repository |
+| `diagnostics.py` | Causes of a failed verification, kept failure reports, warning about committed ai-safe installs |
 | `reporting.py` | Rich terminal output through a redacting stream; JSON reports |
 
 ---
@@ -867,9 +868,14 @@ Cleanup only deletes directories it can prove belong to ai-safe: the `ai-safe-ws
 marker, and a location outside the repository. Files in the state directory are overwritten before
 deletion.
 
-- **Verification failed during `start`:** the workspace was already deleted. Fix the reported cause, then
-  run `ai-safe start` again. Typical fixes are adding an exclusion, removing a key file, or adding a
-  `custom_rule`.
+- **Verification failed during `start`:** the workspace was already deleted. "Why it failed" names each
+  cause; for a leftover value (`known-secret`) it also says where the scan found that value (file and line,
+  or the commit in Git history). Fix the cause, then run `ai-safe start` again. Typical fixes are adding an
+  exclusion, removing a key file, or adding a `custom_rule`. A report without secret values stays in
+  `~/.local/state/ai-safe/failures/` (the newest 10; `ai-safe cleanup --all` deletes them).
+- **"is an ai-safe install that Git tracks":** `.ai-safe/` was committed. Add it to `.gitignore`, run the
+  `git rm -r --cached` command from the warning (the files stay on disk) and commit. ai-safe never changes
+  your repository itself.
 - **Integration refused because the original changed** (`original-changed`, for example after an earlier
   integration): integrate the other changes, run `ai-safe resync`, and let the AI redo the rest, or apply the redacted
   patch record by hand. It is at `~/.local/state/ai-safe/sessions/<id>/patches/`, with credential lines

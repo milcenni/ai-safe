@@ -120,15 +120,21 @@ class Issue:
     path: str
     message: str
     line: int | None = None
+    placeholder: str | None = None  # known-secret: the placeholder of the value that is present
+    origins: list[str] = field(default_factory=list)  # known-secret: where the scan found that value
+    origin_is_install: bool = False  # known-secret: found only in a committed ai-safe install
 
     def public(self) -> dict[str, Any]:
-        return {
+        out = {
             "severity": self.severity.value,
             "code": self.code,
             "path": self.path,
             "line": self.line,
             "message": self.message,
         }
+        if self.origins:
+            out["origins"] = self.origins
+        return out
 
 
 def is_blocking(issues: list[Issue]) -> bool:

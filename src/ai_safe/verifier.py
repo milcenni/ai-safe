@@ -99,8 +99,9 @@ class VerificationReport:
     def passed(self) -> bool:
         return not is_blocking(self.issues)
 
-    def add(self, severity: Severity, code: str, path: str, message: str, line: int | None = None) -> None:
-        self.issues.append(Issue(severity, code, path, message, line))
+    def add(self, severity: Severity, code: str, path: str, message: str, line: int | None = None,
+            placeholder: str | None = None) -> None:
+        self.issues.append(Issue(severity, code, path, message, line, placeholder))
 
     def public(self) -> dict:
         return {
@@ -275,4 +276,5 @@ def _check_text(report: VerificationReport, scanner: Scanner, text: str, rel: st
     run_checks(report, text, rel, kept_suffixes=kept_suffixes, flagged_lines=flagged, infra=infra)
     if fingerprints:
         for name in sorted(known_secret_hits(text, fingerprints, scanner.salt)):
-            report.add(Severity.CRITICAL, "known-secret", rel, f"original credential value for {name} is present")
+            report.add(Severity.CRITICAL, "known-secret", rel, f"original credential value for {name} is present",
+                       placeholder=name)

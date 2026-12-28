@@ -19,6 +19,7 @@ from ai_safe import __version__
 from ai_safe import git_history as gh
 from ai_safe.config import CONFIG_FILENAME, DEFAULT_CONFIG_YAML, AISafeConfig, ConfigError, load_config
 from ai_safe.credential_map import PASSPHRASE_ENV, CredentialMap
+from ai_safe.diagnostics import annotate_origins, explain, failure_reports, install_warnings, save_failure_report
 from ai_safe.integration import integrate as do_integrate
 from ai_safe.redaction import PlaceholderRegistry
 from ai_safe.reporting import _u, console, render_issues, render_review, render_sanitize, render_scan, write_json
@@ -103,6 +104,11 @@ def _passphrase(cfg: AISafeConfig) -> str | None:
     return typer.prompt("Passphrase for encrypted credential mapping", hide_input=True, confirmation_prompt=True)
 
 
+def _warn_installs(root: Path, c) -> None:
+    for w in install_warnings(root):
+        c.print(f"[yellow]warning:[/yellow] {_u(w)}")
+
+
 # ---------------------------------------------------------------------------
 # scan
 # ---------------------------------------------------------------------------
@@ -120,6 +126,7 @@ def scan(
     """Detect secrets in tracked/untracked/ignored files, staged and unstaged changes and full Git history."""
     root, cfg, store, salt, scanner = _setup(path, config)
     c = console()
+    _warn_installs(root, c)
     result = scanner.scan(root, include_history=False if no_history else None, gitleaks_report=gitleaks_report)
     render_scan(result, c)
     if report:
@@ -138,6 +145,7 @@ def _sanitize(root, cfg, store, salt, scanner, c, history_summary_flag: bool | N
         c.print('[yellow]term mapping is EXPERIMENTAL - see README "Term mapping"[/yellow]')
         for w in rule_warnings(load_terms(root)):  # never names a term
             c.print(f"[yellow]warning:[/yellow] {w}")
+    _warn_installs(root, c)
     result = scanner.scan(root)
     render_scan(result, c)
     if history_summary_flag is not None:
@@ -153,24 +161,42 @@ def _sanitize(root, cfg, store, salt, scanner, c, history_summary_flag: bool | N
     return result, session, sres
 
 
-def _verify(session: Session, cfg: AISafeConfig, scanner: Scanner, c) -> bool:
+def _render_causes(issues, c) -> None:
+    causes = explain(issues)
+    if causes:
+        c.print("[bold]Why it failed:[/bold]")
+        for line in causes:
+            c.print(f"  - {_u(line)}")
+
+
+def _verify(session: Session, cfg: AISafeConfig, scanner: Scanner, c, scan=None):
+    """Verify the session's workspace. ``scan`` (from ``start``) or the session's scan report
+    gives the origin of leftover values; not shown to an AI agent that runs ``verify``."""
     cmap = CredentialMap.load(session.state_path)
     terms, own_tokens = session_terms(session.state_path)
     vr = verify_workspace(session.workspace_path, cfg, scanner, original_repo=session.repo_path, fingerprints=cmap.fingerprints(),
                           terms=terms, own_tokens=own_tokens)
+    explained = not vr.passed and (scan is not None or not detect_ai_agent_env())
+    if explained:
+        scan_json = session.reports_dir / "scan.json"
+        findings = scan.public()["findings"] if scan is not None else (
+            json_load(scan_json).get("findings", []) if scan_json.is_file() else [])
+        annotate_origins(vr.issues, cmap, findings, terms)
     write_json(session.reports_dir / "verify.json", vr.public())
     render_issues("Verification", vr.issues, c, vr.passed)
+    if explained:
+        _render_causes(vr.issues, c)
     if session.status == "resyncing":
         # verify cannot vouch for a half-swapped workspace/state: only a completed resync can
         c.print("[red]An ai-safe resync of this workspace did not finish.[/red] Run `ai-safe resync` (or `ai-safe resync --discard`).")
-        return False
+        return vr, False
     if vr.passed:
         session.status = "verified"
         session.verified_tree_hash = vr.tree_hash
     else:
         session.status = "failed"
     session.save()
-    return vr.passed
+    return vr, vr.passed
 
 
 @app.command()
@@ -209,7 +235,7 @@ def verify(
             write_json(report, vr.public())
         raise typer.Exit(EXIT_OK if vr.passed else EXIT_FAIL)
     session, cfg, store, scanner = _session_context(session_id, config)
-    ok = _verify(session, cfg, scanner, c)
+    _, ok = _verify(session, cfg, scanner, c)
     if report:
         write_json(report, json_load(session.reports_dir / "verify.json"))
     raise typer.Exit(EXIT_OK if ok else EXIT_FAIL)
@@ -236,11 +262,19 @@ def start(
         c.print("[yellow]warning:[/yellow] ai-safe start appears to run inside an AI agent session. "
                 "The agent running this command can already read the original repository.")
     scan_result, session, sres = _sanitize(root, cfg, store, salt, scanner, c, history_summary_flag)
-    ok = _verify(session, cfg, scanner, c)
+    vr, ok = _verify(session, cfg, scanner, c, scan_result)
     if not ok:
-        store.cleanup(session)
+        kept = None
+        try:
+            kept = save_failure_report(store.root, session, vr, scan_result)
+        except OSError as exc:
+            c.print(f"[yellow]warning:[/yellow] could not keep the failure report ({exc.strerror})")
+        finally:
+            store.cleanup(session)  # always: a failed workspace never survives
         c.print("[bold red]Verification failed - the workspace was securely removed (fail closed).[/bold red]")
         c.print("Fix the reported issues (or extend sanitization.exclude) and run `ai-safe start` again.")
+        if kept:
+            c.print(f"Failure report (no secret values): {_u(str(kept))}")
         raise typer.Exit(EXIT_FAIL)
 
     hist = len({f.fingerprint for f in scan_result.history_findings})
@@ -414,6 +448,9 @@ def resync(
         write_json(session.reports_dir / "verify.json", res.verification.public())
         if not res.ok:
             render_issues("Verification", res.verification.issues, c, False)
+            _render_causes(res.verification.issues, c)
+    if res.scan is not None:  # keep the origins that `verify` shows in step with the new workspace
+        write_json(session.reports_dir / "scan.json", res.scan.public())
     if not res.ok:
         c.print(f"[yellow]Resync not applied:[/yellow] {res.reason}. The workspace was left unchanged.")
         raise typer.Exit(EXIT_FAIL)
@@ -506,16 +543,21 @@ def cleanup(
     c = console()
     store = SessionStore(state_root(load_config(config, None) if config else None))
     sessions = store.list() if all_sessions else [store.resolve(session_id, Path.cwd())]
-    if not sessions:
+    reports = failure_reports(store.root) if all_sessions else []
+    if not sessions and not reports:
         c.print("No sessions.")
         return
     for s in sessions:
         c.print(f"- {s.id}  workspace={s.workspace}")
-    if not yes and not typer.confirm(f"Securely delete {len(sessions)} session(s)?", default=False):
+    what = f"{len(sessions)} session(s)" + (f" and {len(reports)} failure report(s)" if reports else "")
+    if not yes and not typer.confirm(f"Securely delete {what}?", default=False):
         raise typer.Exit(EXIT_OK)
     for s in sessions:
         for removed in store.cleanup(s):
             c.print(f"removed {removed}")
+    for p in reports:
+        p.unlink(missing_ok=True)
+        c.print(f"removed {p}")
 
 
 @app.command()
