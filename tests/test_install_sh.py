@@ -18,6 +18,8 @@ import pytest
 from conftest import PROJECT_ROOT
 
 STUB_PYTHON = r"""#!/bin/sh
+[ "$1" = "-I" ] || { echo "python must run isolated (-I): $*" >&2; exit 1; }
+shift
 case "$1" in
   -c) exit 0 ;;
   -V) echo "Python 3.13.0"; exit 0 ;;
@@ -30,8 +32,10 @@ if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
   exit 0
 fi
 if [ "$1" = "-m" ] && [ "$2" = "pip" ]; then
+  echo "$*" >> "$PIP_LOG.args"
   for a; do last="$a"; done
-  [ "$last" = "pip" ] && exit 0
+  case "$last" in */requirements/*.txt) [ -f "$last" ] || exit 1; exit 0 ;; esac
+  [ "$3" = "uninstall" ] && exit 0
   src="${last%%\[*}"
   if [ -f "$src/pyproject.toml" ] && [ -f "$src/src/ai_safe/cli.py" ]; then
     echo "complete $src" >> "$PIP_LOG"
@@ -52,6 +56,7 @@ def _source_copy(dest: Path) -> Path:
         shutil.copy2(PROJECT_ROOT / name, src / name)
     shutil.copytree(PROJECT_ROOT / "src", src / "src", ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
     shutil.copytree(PROJECT_ROOT / "skills", src / "skills")
+    shutil.copytree(PROJECT_ROOT / "requirements", src / "requirements")
     return src
 
 
@@ -100,5 +105,59 @@ def test_install_builds_outside_source_tree(tmp_path: Path, extra: list[str], re
     assert not Path(built_from).exists(), "temporary build copy was not removed"
     assert not (src / "build").exists()
     assert not list(src.rglob("*.egg-info"))
+    build, runtime, own, cleanup = (tmp_path / "pip.log.args").read_text().splitlines()
+    for line, lock in ((build, "build.txt"), (runtime, "php.txt" if extra else "runtime.txt")):
+        assert "--require-hashes" in line and line.endswith("/requirements/" + lock)
+    assert "--no-index" in own and "--no-deps" in own and "--no-build-isolation" in own
+    assert "uninstall" in cleanup and "setuptools" in cleanup
     assert (project / ".claude" / "skills" / "ai-safe" / "SKILL.md").is_file()
     assert os.access(project / ".ai-safe" / "bin" / "ai-safe", os.X_OK)
+
+
+@pytest.mark.parametrize("link", [".ai-safe", ".ai-safe/bin/ai-safe", ".claude", ".claude/skills/ai-safe", ".gitignore"])
+@pytest.mark.parametrize("action", [[], ["--uninstall"]], ids=["install", "uninstall"])
+def test_local_install_refuses_planted_symlinks(tmp_path: Path, link: str, action: list[str]) -> None:
+    victim = tmp_path / "victim"
+    (victim / "venv").mkdir(parents=True)
+    (victim / "venv" / "keep").write_text("mine")
+    p = tmp_path / "project" / link
+    p.parent.mkdir(parents=True)
+    p.symlink_to(victim)
+    res = subprocess.run(["bash", str(PROJECT_ROOT / "install.sh"), "--local", str(tmp_path / "project"), "--yes", *action],
+                         capture_output=True, text=True, timeout=60)
+    assert res.returncode == 1 and "is a symlink" in res.stderr
+    assert (victim / "venv" / "keep").read_text() == "mine" and [x.name for x in victim.iterdir()] == ["venv"]
+
+
+def test_locks_cover_the_declared_dependencies() -> None:
+    import re
+    import tomllib
+
+    def locked(name: str) -> dict[str, str]:
+        text = (PROJECT_ROOT / "requirements" / name).read_text()
+        pins = dict(re.findall(r"^([A-Za-z0-9_.-]+)==([^ ;\\\n]+)", text, re.M))
+        for block in re.split(r"(?m)^(?=[A-Za-z0-9])", text)[1:]:
+            assert "--hash=sha256:" in block, block.splitlines()[0]
+        return {k.lower().replace("_", "-"): v for k, v in pins.items()}
+
+    def check(specs: list[str], pins: dict[str, str]) -> None:
+        for spec in specs:
+            name, minimum = spec.split(">=")
+            have = pins[name.lower().replace("_", "-")]
+            assert [int(x) for x in have.split(".")] >= [int(x) for x in minimum.split(".")], spec
+
+    project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text())
+    runtime, php = locked("runtime.txt"), locked("php.txt")
+    check(project["project"]["dependencies"], runtime)
+    check(project["project"]["optional-dependencies"]["php"], php)
+    assert runtime.items() <= php.items()  # one version of everything, with and without --php
+    check(["setuptools>=68"], locked("build.txt"))
+    assert {"pip", "wheel"} <= locked("build.txt").keys()
+
+
+def test_gitleaks_checksums_are_pinned() -> None:
+    import re
+
+    text = (PROJECT_ROOT / "install.sh").read_text()
+    assert len(set(re.findall(r"echo ([0-9a-f]{64}) ;;", text))) == 4
+    assert "checksums.txt" not in text  # never trust a checksum from the same download

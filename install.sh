@@ -17,7 +17,16 @@
 # Nothing is installed system-wide and no sudo is used. Supported: Linux and macOS (x64/arm64).
 set -euo pipefail
 
-GITLEAKS_VERSION="8.21.2"
+GITLEAKS_VERSION="8.30.1"
+# SHA-256 of the official release archives, pinned here: a changed release or download is refused.
+gitleaks_sha256() {
+  case "$1" in
+    linux_x64)    echo 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+    linux_arm64)  echo e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+    darwin_x64)   echo dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709 ;;
+    darwin_arm64) echo b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
+  esac
+}
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE=""
 PROJECT=""
@@ -90,6 +99,16 @@ else
   BIN_DIR="$DATA_DIR/bin"
   SKILLS_ROOT="$PROJECT"
 fi
+if [ "$MODE" = "local" ]; then
+  # The project may come from someone else: a planted symlink must not redirect a write or delete.
+  for p in .ai-safe .ai-safe/bin .ai-safe/bin/ai-safe .ai-safe/bin/gitleaks .ai-safe/.gitleaks-installed-by-ai-safe \
+           .claude .claude/skills .gitignore ai-safe.yaml; do
+    [ ! -L "$PROJECT/$p" ] || die "$PROJECT/$p is a symlink - refusing to install or uninstall through it"
+  done
+  for p in "$PROJECT"/.claude/skills/ai-safe* "$PROJECT"/.claude/skills/ai-safe*/SKILL.md; do
+    [ ! -L "$p" ] || die "$p is a symlink - refusing to install or uninstall through it"
+  done
+fi
 VENV="$DATA_DIR/venv"
 WRAPPER="$BIN_DIR/ai-safe"
 SKILLS=(ai-safe ai-safe-scan ai-safe-sanitize ai-safe-review ai-safe-integrate ai-safe-security-audit)
@@ -100,6 +119,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
   rm -rf "$VENV"
   [ -f "$WRAPPER" ] && grep -q "ai-safe wrapper" "$WRAPPER" && rm -f "$WRAPPER"
   [ -f "$BIN_DIR/gitleaks" ] && [ -f "$DATA_DIR/.gitleaks-installed-by-ai-safe" ] && rm -f "$BIN_DIR/gitleaks" "$DATA_DIR/.gitleaks-installed-by-ai-safe"
+  [ "$MODE" = "global" ] && rm -f "$DATA_DIR/bin/gitleaks" && { rmdir "$DATA_DIR/bin" 2>/dev/null || true; }
   for s in "${SKILLS[@]}"; do rm -rf "$SKILLS_ROOT/.claude/skills/$s"; done
   [ "$MODE" = "local" ] && rmdir "$BIN_DIR" "$DATA_DIR" 2>/dev/null || true
   say "removed. Session data in ~/.local/state/ai-safe is kept: run 'ai-safe cleanup --all' first to remove it."
@@ -115,14 +135,16 @@ case "$(uname -m)" in
 esac
 command -v git >/dev/null || die "git is required"
 
+# Python always runs with -I (isolated): otherwise a venv.py or pip.py in the current directory,
+# such as an untrusted project, would be loaded instead of the real module.
 PY=""
 for cand in python3.13 python3.12 python3.11 python3; do
-  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -I -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
     PY="$(command -v "$cand")"; break
   fi
 done
 [ -n "$PY" ] || die "Python 3.11+ is required (3.12+ recommended)"
-"$PY" -c 'import venv' 2>/dev/null || die "the Python venv module is missing (e.g. apt install python3-venv)"
+"$PY" -I -c 'import venv' 2>/dev/null || die "the Python venv module is missing (e.g. apt install python3-venv)"
 
 if [ -e "$VENV" ] && [ "$FORCE" -ne 1 ]; then
   die "ai-safe already installed at $VENV (use --force to reinstall)"
@@ -141,19 +163,24 @@ confirm "Download and install ai-safe's Python dependencies ($PY_DEPS) from PyPI
 mkdir -p "$DATA_DIR" "$BIN_DIR"
 chmod 700 "$DATA_DIR"
 rm -rf "$VENV"
-"$PY" -m venv "$VENV"
-"$VENV/bin/python" -m pip install --quiet --upgrade pip
+"$PY" -I -m venv "$VENV"
+vpip() { "$VENV/bin/python" -I -m pip "$@"; }
+# Exact versions with hashes (requirements/*.txt). Wheels only, so no package runs a build script;
+# cryptography has no wheel for Intel Macs, where pip has to build it from the (hashed) source.
+WHEELS=(--only-binary ":all:")
+[ "$OS/$ARCH" = "darwin/x64" ] && WHEELS=(--prefer-binary)
+LOCK=runtime.txt
+[ "$WITH_PHP" = 1 ] && LOCK=php.txt
+vpip install --quiet --require-hashes "${WHEELS[@]}" -r "$SRC_DIR/requirements/build.txt"
+vpip install --quiet --require-hashes "${WHEELS[@]}" -r "$SRC_DIR/requirements/$LOCK"
 # Build from a temporary copy: pip builds setuptools projects in place, and the source tree
 # may be read-only or shared.
 BUILD_SRC="$(mktemp -d)"
 cp -R "$SRC_DIR/pyproject.toml" "$SRC_DIR/README.md" "$SRC_DIR/src" "$BUILD_SRC/"
 [ -f "$SRC_DIR/LICENSE" ] && cp "$SRC_DIR/LICENSE" "$BUILD_SRC/"
 chmod -R u+w "$BUILD_SRC"   # the copy keeps a read-only source's modes; the build writes into it
-if [ "$WITH_PHP" = 1 ]; then
-  "$VENV/bin/python" -m pip install --quiet "$BUILD_SRC[php]"
-else
-  "$VENV/bin/python" -m pip install --quiet "$BUILD_SRC"
-fi
+vpip install --quiet --no-index --no-deps --no-build-isolation "$BUILD_SRC"
+vpip uninstall --quiet --yes setuptools wheel packaging   # build tools, not needed at run time
 say "installed ai-safe into $VENV"
 
 # ------------------------------------------------------------ gitleaks ----
@@ -163,30 +190,50 @@ version_ok() {  # >= 8.19 (needs the 'dir' subcommand)
   local major minor; major="${v%%.*}"; minor="$(echo "$v" | cut -d. -f2)"
   [ "${major:-0}" -gt 8 ] || { [ "${major:-0}" -eq 8 ] && [ "${minor:-0}" -ge 19 ]; }
 }
-if command -v gitleaks >/dev/null 2>&1 && version_ok "$(command -v gitleaks)"; then
-  GITLEAKS_BIN="$(command -v gitleaks)"
+is_current() {  # at least the pinned version
+  local v; v="$("$1" version 2>/dev/null | sed 's/^v//')" || return 1
+  printf '%s\n' "$v" | awk -F. -v want="$GITLEAKS_VERSION" '{ split(want, w, "."); for (i = 1; i <= 3; i++) {
+    if ($i + 0 > w[i] + 0) exit 0; if ($i + 0 < w[i] + 0) exit 1 } exit 0 }'
+}
+FOUND="$(command -v gitleaks 2>/dev/null || true)"
+[ -n "$FOUND" ] && ! version_ok "$FOUND" && FOUND=""
+if [ -n "$FOUND" ] && is_current "$FOUND"; then
+  GITLEAKS_BIN="$FOUND"
   say "using existing gitleaks: $GITLEAKS_BIN ($("$GITLEAKS_BIN" version))"
 elif [ "$WITH_GITLEAKS" -eq 1 ]; then
-  if confirm "Download gitleaks v$GITLEAKS_VERSION ($OS/$ARCH) from github.com/gitleaks/gitleaks and verify its SHA-256 checksum?"; then
+  WHY=""
+  [ -n "$FOUND" ] && WHY="Your gitleaks ($("$FOUND" version)) is older. "
+  if confirm "${WHY}Download gitleaks v$GITLEAKS_VERSION ($OS/$ARCH) from github.com/gitleaks/gitleaks and verify its pinned SHA-256 checksum?"; then
     TMP="$(mktemp -d)"
-    base="https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION"
     tarball="gitleaks_${GITLEAKS_VERSION}_${OS}_${ARCH}.tar.gz"
-    curl -fsSL -o "$TMP/$tarball" "$base/$tarball" || die "download failed: $tarball"
-    curl -fsSL -o "$TMP/checksums.txt" "$base/gitleaks_${GITLEAKS_VERSION}_checksums.txt" || die "checksum download failed"
-    expected="$(grep " $tarball\$" "$TMP/checksums.txt" | awk '{print $1}')"
-    [ -n "$expected" ] || die "no checksum published for $tarball"
+    curl -fsSL -o "$TMP/$tarball" "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/$tarball" \
+      || die "download failed: $tarball"
+    expected="$(gitleaks_sha256 "${OS}_${ARCH}")"
+    [ -n "$expected" ] || die "no pinned checksum for $tarball"
     if command -v sha256sum >/dev/null; then actual="$(sha256sum "$TMP/$tarball" | awk '{print $1}')"
     else actual="$(shasum -a 256 "$TMP/$tarball" | awk '{print $1}')"; fi
     [ "$expected" = "$actual" ] || die "gitleaks checksum mismatch - refusing to install"
     tar -xzf "$TMP/$tarball" -C "$TMP" gitleaks
-    install -m 0755 "$TMP/gitleaks" "$BIN_DIR/gitleaks"
-    : > "$DATA_DIR/.gitleaks-installed-by-ai-safe"
-    GITLEAKS_BIN="$BIN_DIR/gitleaks"
-    say "installed gitleaks $("$GITLEAKS_BIN" version) (checksum verified)"
+    # Never replace a gitleaks that ai-safe did not install: keep ours next to the ai-safe data.
+    GL_DIR="$BIN_DIR"
+    if [ -e "$BIN_DIR/gitleaks" ] && [ ! -f "$DATA_DIR/.gitleaks-installed-by-ai-safe" ]; then
+      GL_DIR="$DATA_DIR/bin"; mkdir -p "$GL_DIR"
+    else
+      : > "$DATA_DIR/.gitleaks-installed-by-ai-safe"
+    fi
+    install -m 0755 "$TMP/gitleaks" "$GL_DIR/gitleaks"
+    GITLEAKS_BIN="$GL_DIR/gitleaks"
+    say "installed gitleaks $("$GITLEAKS_BIN" version) in $GL_DIR (checksum verified)"
+  elif [ -n "$FOUND" ]; then
+    GITLEAKS_BIN="$FOUND"
+    warn "keeping the older gitleaks $("$FOUND" version): it was built with an outdated Go version (see SECURITY.md)"
   else
     warn "gitleaks not installed. ai-safe will refuse to scan until gitleaks is available"
     warn "(or until you deliberately set 'scanner.engine: builtin' in ai-safe.yaml)."
   fi
+elif [ -n "$FOUND" ]; then
+  GITLEAKS_BIN="$FOUND"
+  warn "--no-gitleaks: using the older $FOUND ($("$FOUND" version)); $GITLEAKS_VERSION or later is recommended"
 else
   warn "--no-gitleaks: ai-safe will refuse to scan until gitleaks is available or scanner.engine: builtin is set."
 fi
