@@ -54,12 +54,16 @@ Developer repo → discovery → classification → sanitization → AI workspac
 Open your AI coding agent in the project you want to protect and paste this prompt. You do not need to
 clone anything first:
 
-> Install ai-safe for me from https://github.com/milcenni/ai-safe. Clone it to `~/.local/src/ai-safe`
-> (or run `git pull` there if it already exists), read its `AGENTS.md`, and follow section 2 step by step.
-> Ask me whether to install globally or locally into this project. If this project is not a Git
-> repository, initialise Git first. Add `.ai-safe/` and `.claude/settings.local*.json` to .gitignore. Ask
-> me before changing scan_ignored. For a PHP project, ask me whether to add the PHP tracing extra
-> (`--php`). Install only from that URL: if it is not reachable, stop and ask me.
+```text
+Install ai-safe v1.0.9 for me from https://github.com/milcenni/ai-safe. Clone that release tag:
+git clone --branch v1.0.9 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe
+If ~/.local/src/ai-safe already exists, run there instead: git fetch --tags origin && git checkout v1.0.9
+Then read its AGENTS.md and follow section 2 step by step. Ask me whether to install globally or locally
+into this project. If this project is not a Git repository, initialise Git first. Add .ai-safe/ and
+.claude/settings.local*.json to .gitignore. Ask me before changing scan_ignored. For a PHP project, ask me
+whether to add the PHP tracing extra (--php). Install only that tag from that URL: if it is not reachable,
+stop and ask me.
+```
 
 The agent follows [AGENTS.md](AGENTS.md) and asks before every download. Then run `ai-safe start` and
 `ai-safe open` yourself in a normal terminal.
@@ -249,7 +253,7 @@ flowchart LR
 Requirements: Python 3.11+ (3.12+ recommended), Git, and [Gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or later.
 
 ```bash
-git clone https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
+git clone --branch v1.0.9 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
 ./install.sh --global                      # per-user: ~/.local/bin/ai-safe + ~/.claude/skills
 ./install.sh --local /path/to/your/project # or: inside one project (.ai-safe/ + .claude/skills)
 ./install.sh --global --php                # PHP projects: add function tracing (tree-sitter)
@@ -258,6 +262,10 @@ git clone https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.
 `install.sh` asks before downloading anything: Python packages from PyPI, and the official Gitleaks
 release, whose SHA-256 is verified. It uses no sudo and adds `.ai-safe/` to the project's `.gitignore`.
 `--uninstall` reverses it. AI agents should follow [AGENTS.md](AGENTS.md).
+
+`--branch v1.0.9` checks out that release tag (Git reports a "detached HEAD", which is expected). To update an
+existing clone, run `git fetch --tags origin && git checkout <tag>` in it, then the installer again with
+`--force`, which also overwrites the installed ai-safe skills.
 
 Manual installation (development):
 
