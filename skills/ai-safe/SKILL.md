@@ -66,6 +66,11 @@ Before doing anything else:
 - `${...}` is also interpolation syntax in `docker-compose.yml`, `.env`-style files and shell
   scripts. A placeholder there is not a variable to define: never "fix" such a line by adding
   the variable, a default value or an `.env` entry.
+- A placeholder may stand for an **ordinary word** (a class name, constant or label) that was
+  detected as a credential by mistake, for example `new ${AI_SAFE_SECRET_...}()`. Code around it
+  may not parse or run in this workspace. That is expected: do not "fix" it and do not guess the
+  word. If your task needs that line or name, stop and tell the developer which placeholder and
+  which file.
 
 ## 3a. Infrastructure, user name and identifier placeholders
 

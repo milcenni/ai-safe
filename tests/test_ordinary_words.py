@@ -150,3 +150,11 @@ def test_vendored_library_with_ordinary_words(make_repo):
     git(repo, "rm", "-rq", "lib")
     git(repo, "commit", "-qm", "remove")
     assert prepare(repo).verification.passed  # the words are now known from Git history only
+
+
+def test_workspace_tells_the_agent_that_a_placeholder_may_be_an_ordinary_word(make_repo):
+    p = prepare(make_repo(LIB))
+    for path in (AGENTS_FILE, AGENT_RULES_FILE, ".claude/skills/ai-safe/SKILL.md"):
+        text = " ".join((p.ws / path).read_text().replace("*", "").split())
+        assert "may stand for an ordinary word" in text and 'not "fix" it' in text, path
+    assert p.verification.passed, blocking(p.verification)
