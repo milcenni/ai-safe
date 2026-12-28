@@ -59,9 +59,9 @@ Open your AI coding agent in the project you want to protect and paste this prom
 clone anything first:
 
 ```text
-Install ai-safe v1.0.10 for me from https://github.com/milcenni/ai-safe. Clone that release tag:
-git clone --branch v1.0.10 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe
-If ~/.local/src/ai-safe already exists, run there instead: git fetch --tags origin && git checkout v1.0.10
+Install ai-safe v1.0.11 for me from https://github.com/milcenni/ai-safe. Clone that release tag:
+git clone --branch v1.0.11 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe
+If ~/.local/src/ai-safe already exists, run there instead: git fetch --tags origin && git checkout v1.0.11
 Then read its AGENTS.md and follow section 2 step by step. Ask me whether to install globally or locally
 into this project. If this project is not a Git repository, initialise Git first. Add .ai-safe/ and
 .claude/settings.local*.json to .gitignore. Ask me before changing scan_ignored. For a PHP project, ask me
@@ -278,7 +278,7 @@ flowchart LR
 ### Install
 
 ```bash
-git clone --branch v1.0.10 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
+git clone --branch v1.0.11 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
 ./install.sh --global                      # per-user: ~/.local/bin/ai-safe + ~/.claude/skills
 ./install.sh --local /path/to/your/project # or: inside one project (.ai-safe/ + .claude/skills)
 ./install.sh --global --php                # PHP projects: add function tracing (tree-sitter)
@@ -290,7 +290,7 @@ pinned in the script. If your own Gitleaks is older, it offers a newer one for a
 untouched. It uses no sudo and adds `.ai-safe/` to the project's `.gitignore`.
 `--uninstall` reverses it. AI agents should follow [AGENTS.md](AGENTS.md).
 
-`--branch v1.0.10` checks out that release tag (Git reports a "detached HEAD", which is expected). To update an
+`--branch v1.0.11` checks out that release tag (Git reports a "detached HEAD", which is expected). To update an
 existing clone, run `git fetch --tags origin && git checkout <tag>` in it, then the installer again with
 `--force`, which also overwrites the installed ai-safe skills.
 
