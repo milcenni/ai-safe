@@ -72,6 +72,8 @@ def adjacency_issues(text: str, kept_suffixes: tuple[str, ...] = ()) -> list[tup
         if name.startswith(("AI_SAFE_HOST_", "AI_SAFE_DOMAIN_")) and right.startswith("."):
             if any(text.startswith(sfx, m.end()) for sfx in kept_suffixes) or PROVIDER_TAIL.match(text, m.end()):
                 right = ""  # a kept provider suffix (.rds.amazonaws.com)
+        # Dots alone (``${...}...`` at the end of a sentence) are punctuation, not a fragment.
+        left, right = (run if run.strip(".") else "" for run in (left, right))
         if len(left) >= 3 or len(right) >= 3:
             side = "before" if len(left) >= 3 else "after"
             out.append((_line(text, m.start()),

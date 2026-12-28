@@ -370,6 +370,22 @@ def is_embedded(text: str, s: int, e: int) -> bool:
     return enclosing_token(text, s, e) != (s, e)
 
 
+def is_whole_word(text: str, s: int, e: int) -> bool:
+    """Boundary of a low-entropy (``TOKEN``) value. Dots around it are punctuation
+    (``a Word.``, ``.Word {``) and a following ``=`` is an assignment, not base64
+    padding (``Word="x"``). Must accept every occurrence that the verifier's
+    ``candidate_tokens`` reports: one that is kept here but reported there can never pass."""
+    a, b = _grow(text, s, e, TOKEN_CHARS)
+    if "//" in text[a:b]:
+        a, b = _grow(text, s, e, _TOKEN_NO_SLASH)
+    return not text[a:s].strip(".") and not text[e:b].strip(".")
+
+
+def is_whole(text: str, s: int, e: int, propagate: str) -> bool:
+    """The occurrence is the value itself, not a part of a larger token."""
+    return is_whole_word(text, s, e) if propagate == TOKEN else not is_embedded(text, s, e)
+
+
 def dns_bounded(text: str, s: int, e: int, kind: str | None = None) -> bool:
     """A host / address occurrence is whole when no DNS character touches it.
     A following kept provider suffix (``.rds.amazonaws.com``) is allowed, and a
@@ -415,7 +431,7 @@ def _remains(text: str, entry: PlaceholderEntry) -> bool:
         return False
     if entry.propagate == EXPAND:
         return entry.secret in text
-    return any(not is_embedded(text, s, e) for s, e in _find_all(text, entry.secret))
+    return any(is_whole_word(text, s, e) for s, e in _find_all(text, entry.secret))
 
 
 def redact_text(
@@ -443,13 +459,13 @@ def redact_text(
                 spans.append((s, e, entry))
                 entry.files.add(rel)
             return
-        a, b = enclosing_token(text, s, e)
-        if (a, b) == (s, e):
+        if is_whole(text, s, e, entry.propagate):
             spans.append((s, e, entry))
             entry.files.add(rel)
             return
         if entry.propagate == TOKEN:
             return  # a low-entropy value inside another word: not the secret
+        a, b = enclosing_token(text, s, e)
         if b - a > MAX_EXPANDED_LEN:
             raise RedactionError("a known secret is embedded in a token that cannot be bounded")
         value = text[a:b]
@@ -474,7 +490,7 @@ def redact_text(
         if entry.propagate == DNS:
             whole = [o for o in local if dns_bounded(text, *o, entry.kind)]
         else:
-            whole = [o for o in local if not is_embedded(text, *o)]
+            whole = [o for o in local if is_whole(text, *o, entry.propagate)]
         chosen = whole or local
         spans.extend((s, e, entry) for s, e in chosen)
         detected.update(chosen)

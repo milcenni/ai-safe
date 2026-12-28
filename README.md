@@ -86,7 +86,7 @@ compares against your updated repository.
 |---|---|---|
 | Discover | `ai-safe scan` | Secrets in tracked, untracked and ignored files, staged and unstaged changes, every commit on every branch and tag, and commit messages. The report shows locations, categories and fingerprints, never values. |
 | Sanitize | `ai-safe sanitize` | A private (0700) workspace outside the repository. Credentials become `${AI_SAFE_SECRET_<NAME>}` placeholders. `.env` files, keys and credential stores are excluded. No `.git`. |
-| Verify | `ai-safe verify` | Full re-scan of the workspace: secrets, private keys, symlinks, Git metadata, credential files, binaries, hard links, and known original values matched by keyed fingerprint. Exits non-zero on any problem. |
+| Verify | `ai-safe verify` | Full re-scan of the workspace: secrets, private keys, symlinks, Git metadata, credential files, binaries, hard links, and known original values matched by keyed fingerprint (ai-safe's own unmodified text is exempt). Exits non-zero on any problem. |
 | Start | `ai-safe start` | Scan, sanitize and verify in one step, then print a security summary and launch instructions. If verification fails, the workspace is deleted (fail closed). |
 | Open | `ai-safe open` | Menu to open the verified workspace in an AI agent CLI, VSCode or a Docker container, or to print the commands. Launches only on your menu choice and only with `security.allow_ai_launch: true`. |
 | Resync | `ai-safe resync` | Rebuild the workspace from the current repository in place (same path), verified in a staging directory before anything reaches the live workspace. |
@@ -614,7 +614,8 @@ passphrase for encrypted values. `AI_SAFE_DEBUG=1` shows tracebacks.
      seen only in history), but only on token boundaries. When a known secret sits inside a longer token
      (`base64:<secret><more>=`), the whole token is a secret too: it is registered and replaced as one
      placeholder, and format prefixes such as `base64:`, `$2y$10$` or `Bearer ` stay readable. Low-entropy
-     values are replaced only as whole tokens; user names, emails and identifiers are never propagated,
+     values are replaced only as whole tokens (dots around them and a following `=` count as punctuation,
+     so `Registers a Function.` is covered); user names, emails and identifiers are never propagated,
      so `prod_appsvc01` is not rewritten because `appsvc01` is a user name.
    - Overlapping spans are merged.
    - The rewritten text is scanned again. Any residual detection, or any detected value still present,

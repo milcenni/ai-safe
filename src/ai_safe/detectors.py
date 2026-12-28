@@ -11,6 +11,7 @@ Pattern matching cannot find every secret (see README "Detection limitations").
 
 from __future__ import annotations
 
+import base64
 import bisect
 import math
 import re
@@ -343,6 +344,21 @@ def _trivial_value(v: str) -> bool:
     return len(set(v)) == 1
 
 
+_PLAIN_WORDS = re.compile(r"(?:[A-Z]?[a-z]+|[A-Z]+)(?:/(?:[A-Z]?[a-z]+|[A-Z]+))*")
+
+
+def _is_prose_after_basic(v: str) -> bool:
+    """``Basic documentation``, ``Basic authentication/authorization``: ordinary words,
+    not a header value. Anything that decodes to ``user:password`` stays a credential."""
+    if not _PLAIN_WORDS.fullmatch(v):
+        return False
+    try:
+        decoded = base64.b64decode(v + "=" * (-len(v) % 4), validate=True).decode("utf-8")
+    except ValueError:  # not base64, or not text
+        return True
+    return ":" not in decoded or not decoded.isprintable()
+
+
 def _credential_like(v: str) -> bool:
     """Free-text (comments) values: require a password-like shape."""
     if len(v) < 6 or v.lower() in NON_SECRET_VALUES or _trivial_value(v):
@@ -513,7 +529,7 @@ class BuiltinDetector:
                     re.search(r"\d", secret) and re.search(r"[A-Za-z]", secret) and shannon_entropy(secret) >= 3.2
                 ):
                     continue
-                if rule.id == "basic-auth-header" and shannon_entropy(secret) < 3.0:
+                if rule.id == "basic-auth-header" and (shannon_entropy(secret) < 3.0 or _is_prose_after_basic(secret)):
                     continue
                 if rule.id == "bearer-token" and shannon_entropy(secret) < 3.0:
                     continue

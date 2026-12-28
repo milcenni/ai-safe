@@ -24,6 +24,13 @@ def cfg(tmp_path):
     return p
 
 
+@pytest.fixture(autouse=True)
+def leftover(monkeypatch):
+    """ai-safe's own text is exempt from the known-value check; switch that off so that
+    WORD is still a leftover value and verification fails."""
+    monkeypatch.setattr("ai_safe.verifier.without_own_text", lambda rel, text: text)
+
+
 def run(*args, **kw):
     return CliRunner().invoke(app, [str(a) for a in args], **kw)
 

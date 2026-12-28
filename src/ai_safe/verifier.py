@@ -32,13 +32,14 @@ from ai_safe.scanner import Scanner
 from ai_safe.security import MARKER_FILE, hmac_fingerprint, is_binary, is_placeholder_value, is_within, symlink_target_escapes, walk_nofollow
 from ai_safe.terms import TermMap, load_term_map
 from ai_safe.verify_checks import run_checks
-from ai_safe.workspace import AGENT_RULES_FILE, AGENTS_FILE, agent_block, agent_rules_template, generated_paths, tree_hash
+from ai_safe.workspace import AGENT_RULES_FILE, AGENTS_FILE, agent_block, agent_rules_template, generated_paths, tree_hash, without_own_text
 
 _TOKEN_SPLIT = re.compile(r"[\s\"'`,;()\[\]{}<>|]+")
 
 
 def candidate_tokens(text: str) -> set[str]:
-    """Substrings that could be a complete credential value."""
+    """Substrings that could be a complete credential value.
+    ``redaction.is_whole_word`` must accept every low-entropy value found here."""
     out: set[str] = set()
     for line in text.splitlines():
         s = line.strip()
@@ -275,6 +276,6 @@ def _check_text(report: VerificationReport, scanner: Scanner, text: str, rel: st
         report.add(Severity.CRITICAL, "unresolved-secret", rel, f"unresolved secret ({m.rule_id}, {m.category.value})", m.line)
     run_checks(report, text, rel, kept_suffixes=kept_suffixes, flagged_lines=flagged, infra=infra)
     if fingerprints:
-        for name in sorted(known_secret_hits(text, fingerprints, scanner.salt)):
+        for name in sorted(known_secret_hits(without_own_text(rel, text), fingerprints, scanner.salt)):
             report.add(Severity.CRITICAL, "known-secret", rel, f"original credential value for {name} is present",
                        placeholder=name)
