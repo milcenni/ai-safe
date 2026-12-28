@@ -339,6 +339,14 @@ class SecurityConfig(_Strict):
             raise ValueError(f"security.{info.field_name}=false is not supported")
         return v
 
+    @field_validator("launch_command")
+    @classmethod
+    def _printable_command(cls, v: list[str]) -> list[str]:
+        # `ai-safe open` shows the command before it runs: no escape sequence may hide part of it.
+        if any(not c.isprintable() for arg in v for c in arg):
+            raise ValueError("must not contain control or other non-printable characters")
+        return v
+
     @field_validator("docker_image")
     @classmethod
     def _docker_image(cls, v: str | None) -> str | None:
@@ -403,10 +411,11 @@ def load_config(path: Path | None = None, repo: Path | None = None) -> AISafeCon
 
     Resolution: explicit ``path`` > ``<repo>/ai-safe.yaml`` > built-in defaults.
     """
+    from_repo = False
     if path is None and repo is not None:
         candidate = Path(repo) / CONFIG_FILENAME
         if candidate.is_file():
-            path = candidate
+            path, from_repo = candidate, True
     if path is None:
         return AISafeConfig()
     path = Path(path)
@@ -418,7 +427,14 @@ def load_config(path: Path | None = None, repo: Path | None = None) -> AISafeCon
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
         raise ConfigError(f"invalid YAML in {path.name}: {exc.__class__.__name__}") from None
-    return parse_config(data)
+    cfg = parse_config(data)
+    if from_repo and cfg.scanner.gitleaks_path:
+        # A cloned repository must not name a program of its own for ai-safe to run.
+        exe = Path(cfg.scanner.gitleaks_path)
+        if not exe.is_absolute() or exe.resolve().is_relative_to(Path(repo).resolve()):
+            raise ConfigError(f"scanner.gitleaks_path in the repository's {CONFIG_FILENAME} must be an absolute path outside "
+                              "the repository. For a local binary set $AI_SAFE_GITLEAKS, or pass your own file with --config.")
+    return cfg
 
 
 DEFAULT_CONFIG_YAML = """\

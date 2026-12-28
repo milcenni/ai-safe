@@ -132,13 +132,18 @@ DSN_HOST = re.compile(r"(?i)(?:^|[\s;\"'(,])(?:host|hostaddr|server|data source|
 CLI_HOST = re.compile(r"(?:^|\s)(?:-h|--host)(?:\s+|=)(?P<host>[A-Za-z0-9.\-:\[\]]+)", re.MULTILINE)
 SQL_GRANT_HOST = re.compile(r"'[^'\n]{0,64}'@'(?P<host>[^'\n]{1,255})'")
 ARN_ACCOUNT = re.compile(r"\barn:aws[\w-]*:[\w-]+:[\w-]*:(?P<account>\d{12}):")
-EMAIL_DOMAIN = re.compile(r"[A-Za-z0-9._%+\-]+@(?P<domain>(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})\b")
+EMAIL_DOMAIN = re.compile(r"(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@(?P<domain>(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24})\b")
 _KV = re.compile(
     r"(?P<key>[A-Za-z_][A-Za-z0-9_.\-]{0,80})[\"']?[ \t]*(?::=|=>|=|:)[ \t]*(?:[rRbBuUfF]{0,2})"
     r"(?:(?P<q>[\"'`])(?P<qv>(?:\\.|(?!(?P=q))[^\\\n]){1,2048})(?P=q)|(?P<bv>[^\s\"'`;,#\[\]{}()]{1,2048}))"
 )
 _CALL_KV = re.compile(r"\b(?:define|put|set|setenv|putenv)\s*\(\s*(?P<kq>[\"'])(?P<key>[^\"'\n]{1,80})(?P=kq)\s*,\s*(?P<q>[\"'`])(?P<qv>[^\"'`\n]{1,2048})(?P=q)")
-_CONCAT_RHS = re.compile(r"(?P<key>\$?[A-Za-z_]\w*)[\"']?[ \t]*(?:=>|=|:)[ \t]*(?P<rhs>['\"][^;\n]*?['\"](?:[ \t]*[.+][ \t]*['\"][^;\n]*?['\"])+)(?=[ \t]*[;,)\]\n])")
+# Possessive (``*+``, ``++``): with plain repeats a chain of a few dozen literals takes exponential time.
+_LIT = r"(?:'(?:\\.|[^'\\;\n])*+'|\"(?:\\.|[^\"\\;\n])*+\")"
+_CONCAT_RHS = re.compile(
+    r"(?<!\w)(?P<key>\$?[A-Za-z_]\w*)[\"']?[ \t]*(?:=>|=|:)[ \t]*"
+    r"(?P<rhs>" + _LIT + r"(?:[ \t]*[.+][ \t]*" + _LIT + r")++)(?=[ \t]*[;,)\]\n])"
+)
 _XML_KV = re.compile(r"<(?P<key>[A-Za-z_][\w.\-]{0,80})>(?P<qv>[^<>\n]{1,2048})</(?P=key)>")
 
 

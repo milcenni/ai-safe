@@ -96,11 +96,11 @@ TOKEN_RULES: tuple[TokenRule, ...] = (
     TokenRule("sql-identified-by", _r(r"(?i)\bIDENTIFIED\s+(?:WITH\s+\w+\s+)?BY\s+(?P<q>['\"])(?P<secret>(?:\\.|(?!(?P=q))[^\\\n]){1,256})(?P=q)"), Category.DATABASE_CREDENTIAL),
     TokenRule("sql-password-func", _r(r"(?i)(?<![\w>:.$\\])PASSWORD\s*\(\s*(?P<q>['\"])(?P<secret>(?:\\.|(?!(?P=q))[^\\\n]){1,256})(?P=q)\s*\)"), Category.DATABASE_CREDENTIAL),
     TokenRule("sql-set-password", _r(r"(?i)\bSET\s+PASSWORD\s+(?:FOR\s+\S+\s+)?=\s*(?P<q>['\"])(?P<secret>(?:\\.|(?!(?P=q))[^\\\n]){1,256})(?P=q)"), Category.DATABASE_CREDENTIAL),
-    TokenRule("mysql-p-flag", _r(r"\bmysql\w*\b[^\n]*?\s-p(?P<secret>[^\s\"'`;|&<>]{1,256})"), Category.DATABASE_CREDENTIAL),
+    TokenRule("mysql-p-flag", _r(r"\bmysql\w*\b[^\n]{0,4000}?\s-p(?P<secret>[^\s\"'`;|&<>]{1,256})"), Category.DATABASE_CREDENTIAL),
     TokenRule("sshpass-flag", _r(r"\bsshpass\s+-p\s*(?P<q>[\"']?)(?P<secret>[^\s\"']{1,256})(?P=q)"), Category.PASSWORD),
-    TokenRule("curl-user", _r(r"\bcurl\b[^\n]*?\s(?:-u|--user)[ =]?(?P<q>[\"']?)[^\s:\"']+:(?P<secret>[^\s\"']{1,256})(?P=q)"), Category.PASSWORD),
+    TokenRule("curl-user", _r(r"\bcurl\b[^\n]{0,4000}?\s(?:-u|--user)[ =]?(?P<q>[\"']?)[^\s:\"']+:(?P<secret>[^\s\"']{1,256})(?P=q)"), Category.PASSWORD),
     # libpq conninfo (``host=... password=...``), in any language and any variable
-    TokenRule("libpq-password", _r(r"(?i)\b(?:host|hostaddr|dbname|user)\s*=[^\"'\n]*?\bpassword\s*=\s*(?:'(?P<secret>[^'\n]{1,256})'|(?P<secret2>[^\s'\"]{1,256}))"), Category.DATABASE_CREDENTIAL),
+    TokenRule("libpq-password", _r(r"(?i)\b(?:host|hostaddr|dbname|user)\s*=[^\"'\n]{0,1000}?\bpassword\s*=\s*(?:'(?P<secret>[^'\n]{1,256})'|(?P<secret2>[^\s'\"]{1,256}))"), Category.DATABASE_CREDENTIAL),
     # Webhook URLs carry their token in the path
     TokenRule("discord-webhook", _r(r"(?P<secret>https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d{5,30}/[A-Za-z0-9_\-]{20,})"), Category.ACCESS_TOKEN),
     TokenRule("teams-webhook", _r(r"(?P<secret>https://[a-z0-9\-]+\.webhook\.office\.com/webhookb2/[^\s'\"`]{20,})"), Category.ACCESS_TOKEN),
@@ -205,7 +205,8 @@ ENV_FALLBACK_OP = _r(
 SHELL_DEFAULT = _r(r"\$\{(?P<key>[A-Za-z_]\w*):?[-=](?P<secret>[^}\s]{1,2048})\}")
 
 # Containers whose name is sensitive: their string leaves are candidates.
-CONTAINER_START = _r(r"(?P<name>\$?[A-Za-z_]\w*|(?P<nq>['\"])[A-Za-z_][\w.\-]*(?P=nq))\s*(?:=|=>|:)\s*(?:array\s*\(|\[|\{)")
+# ``(?<!\w)``: a name starts at a word start, so a long unbroken run (base64) is not retried at every offset.
+CONTAINER_START = _r(r"(?P<name>(?<!\w)\$?[A-Za-z_]\w*|(?P<nq>['\"])[A-Za-z_][\w.\-]*(?P=nq))\s*(?:=|=>|:)\s*(?:array\s*\(|\[|\{)")
 FUNCTION_DEF = _r(r"\bfunction\s+&?\s*(?P<name>[A-Za-z_]\w*)\s*\([^)]*\)[^{;]*\{")
 RETURN_ARRAY = _r(r"\breturn\s+(?:array\s*\(|\[|\{)")
 LEAF_LITERAL = _r(

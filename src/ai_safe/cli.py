@@ -59,11 +59,11 @@ def guarded(fn):
         except typer.Exit:
             raise
         except ConfigError as exc:
-            console(stderr=True).print(f"[red]config error:[/red] {exc}")
+            console(stderr=True).print(f"[red]config error:[/red] {_u(str(exc))}")
             raise typer.Exit(EXIT_USAGE)
         except (SecurityError, OSError, ValueError, UnicodeDecodeError) as exc:
             msg = REDACTOR.redact(str(exc))
-            console(stderr=True).print(f"[red]error:[/red] {msg}")
+            console(stderr=True).print(f"[red]error:[/red] {_u(msg)}")
             if os.environ.get("AI_SAFE_DEBUG"):
                 raise
             raise typer.Exit(EXIT_ERROR)
@@ -262,7 +262,11 @@ def start(
         c.print("[yellow]warning:[/yellow] ai-safe start appears to run inside an AI agent session. "
                 "The agent running this command can already read the original repository.")
     scan_result, session, sres = _sanitize(root, cfg, store, salt, scanner, c, history_summary_flag)
-    vr, ok = _verify(session, cfg, scanner, c, scan_result)
+    try:
+        vr, ok = _verify(session, cfg, scanner, c, scan_result)
+    except BaseException:
+        store.cleanup(session)  # verification did not finish: the workspace is unverified
+        raise
     if not ok:
         kept = None
         try:

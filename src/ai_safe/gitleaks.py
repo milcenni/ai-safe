@@ -9,6 +9,8 @@ Gitleaks is used as a *detector*. Hardening applied to every invocation:
 * ``--ignore-gitleaks-allow`` disables inline ``gitleaks:allow`` comments.
 * The JSON report (which contains raw secrets) is written to a private 0700
   temporary directory, parsed in memory and shredded immediately.
+* The ``git`` that gitleaks starts gets the no-exec settings ai-safe uses itself,
+  so programs named in the repository's ``.git/config`` do not run.
 * ``--exit-code 0`` + report parsing distinguishes "leaks found" from failure.
 """
 
@@ -20,7 +22,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from ai_safe.security import CommandError, SecurityError, run_command, safe_env, secure_mkdtemp, secure_remove_tree
+from ai_safe.security import CommandError, SecurityError, git_no_exec_env, run_command, safe_env, secure_mkdtemp, secure_remove_tree
 
 GITLEAKS_ENV = "AI_SAFE_GITLEAKS"
 
@@ -81,7 +83,7 @@ class Gitleaks:
                 "--gitleaks-ignore-path", str(ignore_dir),
                 "--ignore-gitleaks-allow",
             ]
-            env = safe_env({"GITLEAKS_CONFIG": str(cfg)})
+            env = safe_env({"GITLEAKS_CONFIG": str(cfg), **(git_no_exec_env(cwd) if args[0] == "git" and cwd else {})})
             proc = run_command(cmd, cwd=cwd, env=env, check=False, timeout=self.timeout)
             if proc.returncode != 0:
                 raise CommandError(f"gitleaks failed with exit code {proc.returncode}")

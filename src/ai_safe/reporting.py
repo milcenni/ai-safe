@@ -115,7 +115,7 @@ def render_sanitize(res, c: Console) -> None:
         if len(res.excluded) > 100:
             c.print(f"... {len(res.excluded) - 100} more in manifest.json")
     for w in res.warnings:
-        c.print(f"[yellow]warning:[/yellow] {w}")
+        c.print(f"[yellow]warning:[/yellow] {_u(w)}")
 
 
 def render_issues(title: str, issues, c: Console, passed: bool) -> None:

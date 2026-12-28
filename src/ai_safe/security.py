@@ -404,7 +404,12 @@ GIT_SAFE_CONFIG = [
     "-c", "color.ui=false",
     "-c", "diff.external=",
     "-c", "protocol.allow=never",
+    "-c", "log.showSignature=false",  # would run gpg.program
 ]
+
+# The part of GIT_SAFE_CONFIG that stops programs from running, for the git that gitleaks starts.
+_GIT_NO_EXEC = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "protocol.allow=never", "log.showSignature=false")
+_GIT_DRIVER_KEYS = r"^(filter\..*\.(clean|smudge|process|required)|diff\..*\.textconv)$"
 
 _GIT_ENV_DROP = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -462,6 +467,44 @@ def run_command(
         err = REDACTOR.redact(proc.stderr.decode("utf-8", "replace"))[-800:]
         raise CommandError(f"{Path(args[0]).name} failed (exit {proc.returncode}): {err.strip()}")
     return proc
+
+
+def _git_drivers(repo: Path, *scope: str) -> dict[str, str]:
+    proc = run_command(["git", "config", *scope, "--includes", "-z", "--get-regexp", _GIT_DRIVER_KEYS],
+                       cwd=repo, check=False, timeout=30)
+    out = {}
+    for item in proc.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        key, _, value = item.partition("\n")
+        if key:
+            out[key] = value  # the last value wins, as in git
+    return out
+
+
+def git_driver_overrides(repo: Path) -> list[str]:
+    """``key=value`` settings that switch off filter and textconv programs set by the
+    repository's own configuration (``.git/config`` and its includes), which ``git diff`` and
+    ``git log -p`` would run. Drivers from the user's global or system configuration (such as
+    Git LFS) stay. Fails closed on a name that cannot be overridden on the command line."""
+    drivers = _git_drivers(repo)
+    if not drivers:
+        return []
+    trusted = {**_git_drivers(repo, "--system"), **_git_drivers(repo, "--global")}
+    out = []
+    for key, value in drivers.items():
+        if trusted.get(key) == value:
+            continue
+        if "=" in key:
+            raise SecurityError("the repository's Git configuration defines a filter or textconv driver with '=' in "
+                                "its name, which cannot be switched off safely - remove it from .git/config")
+        name = key.rsplit(".", 1)[-1].casefold()
+        out.append(key + {"required": "=false", "textconv": "=cat"}.get(name, "="))
+    return out
+
+
+def git_no_exec_env(repo: Path) -> dict[str, str]:
+    """Environment for a program that runs ``git`` itself: the settings ``git -c`` would pass on."""
+    settings = [*_GIT_NO_EXEC, *git_driver_overrides(repo)]
+    return {"GIT_CONFIG_PARAMETERS": " ".join("'" + s.replace("'", "'\\''") + "'" for s in settings)}
 
 
 AGENT_ENV_VARS = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "AI_SAFE_AGENT", "CURSOR_AGENT")

@@ -1,25 +1,28 @@
 """Git repository access (read-only).
 
-Every Git invocation disables hooks, fsmonitor, external diff drivers and
-textconv filters (``security.GIT_SAFE_CONFIG`` + ``--no-ext-diff
---no-textconv``) so scanning never executes project-controlled code. ai-safe
+Every Git invocation disables hooks, fsmonitor, signature checks, external diff
+drivers and textconv filters (``security.GIT_SAFE_CONFIG`` + ``--no-ext-diff
+--no-textconv``), and diffs also the clean filters that the repository's own
+configuration defines (``security.git_driver_overrides``), so scanning never executes project-controlled code. ai-safe
 never writes to the repository's ``.git`` directory and never rewrites history.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ai_safe.security import GIT_SAFE_CONFIG, CommandError, run_command, safe_env
+from ai_safe.security import GIT_SAFE_CONFIG, CommandError, SecurityError, git_driver_overrides, run_command, safe_env
 
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 def git(repo: Path, *args: str, check: bool = True, timeout: int = 600) -> bytes:
-    proc = run_command(["git", *GIT_SAFE_CONFIG, *args], cwd=repo, env=safe_env(), check=check, timeout=timeout)
+    drivers = [x for s in git_driver_overrides(repo) for x in ("-c", s)] if args[0] in ("diff", "log") else []
+    proc = run_command(["git", *GIT_SAFE_CONFIG, *drivers, *args], cwd=repo, env=safe_env(), check=check, timeout=timeout)
     return proc.stdout
 
 
@@ -33,7 +36,11 @@ def is_git_repo(path: Path) -> bool:
 
 def repo_root(path: Path) -> Path:
     out = git(Path(path), "rev-parse", "--show-toplevel", timeout=30)
-    return Path(out.decode().strip()).resolve()
+    root = Path(out.decode().strip()).resolve()
+    if not os.path.lexists(root / ".git"):
+        # core.worktree in .git/config can name any directory, such as the parent with other projects
+        raise SecurityError(f"the repository's Git configuration (core.worktree) points to {root}, which has no .git - refusing to use it")
+    return root
 
 
 def has_commits(repo: Path) -> bool:
