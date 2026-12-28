@@ -85,6 +85,9 @@ Assumptions:
 | T41 | The installer runs from a shared or read-only copy of the source and leaves build output in it, or fails | `install.sh` copies `pyproject.toml`, `README.md`, `LICENSE` and `src/` to a temporary directory, makes the copy writable (a read-only source keeps its modes when copied) and builds from there; the copy and the Gitleaks download directory are removed by one `EXIT` trap. | `test_install_sh.py::test_install_builds_outside_source_tree` (writable and read-only source, with and without `--php`) |
 | T42 | The AI changes editor or dev-container configuration that runs commands on the developer's machine when the project is next opened (`.devcontainer/` `postCreateCommand` or mounts, `.vscode/tasks.json`, `launch.json`) | `.devcontainer/`, `.devcontainer.json` and `.vscode/` are sensitive configuration (`classifier.SENSITIVE_CONFIG_PATTERNS`), like CI and build files: every added, changed or deleted file there is a `sensitive-config` WARNING in review and appears in the approval diff. It is not blocking, because teams change these files legitimately; the developer must read them before approving. | `test_review_findings.py::test_editor_and_devcontainer_config_flagged` |
 | T43 | Explaining a failed verification, or keeping a report of it, exposes a value, or keeps an unverified workspace alive | `diagnostics.py` works on issue codes, placeholder names and public findings only (file, line, commit), matched by keyed fingerprint; paths have term replacements applied when term mapping is on. The report is written redacted with mode 0600 to `failures/` in the state directory (0700), holds no file contents, and only the newest 10 are kept; `cleanup --all` deletes them. `start` deletes the failed workspace and session also when the report cannot be written. `verify` run by an AI agent does not print origins (paths of excluded files, commits). The warning about a committed ai-safe install only prints commands; ai-safe never changes the repository. | `test_diagnostics.py` |
+| T44 | A repository from someone else (for example an archive that contains `.git`) runs its own program when ai-safe scans it, or redirects ai-safe to another directory | `git_driver_overrides` switches off every `filter.*.clean/smudge/process` and `diff.*.textconv` program that comes from the repository's own configuration (also through includes) for `git diff` and `git log`; the user's global and system drivers (Git LFS) stay; a driver name with `=` fails closed. `log.showSignature=false` keeps `gpg.program` from running. The `git` that Gitleaks starts gets the same settings through `GIT_CONFIG_PARAMETERS`. `scanner.gitleaks_path` in the repository's own `ai-safe.yaml` must be an absolute path outside the repository. `core.worktree` pointing to a directory without `.git` is refused. `security.launch_command` must be printable, so the `open` menu shows all of it. | `test_hostile_repo.py` |
+| T45 | The installer runs or installs something else than intended: a replaced release or package, a Python module planted in the current directory, or a symlink planted in the project | Python packages are installed with `--require-hashes` from `requirements/*.txt`, as wheels only (Intel Macs build `cryptography` from its hashed source); the Gitleaks SHA-256 is pinned in `install.sh`, not downloaded next to the archive. Python runs isolated (`-I`), so a `venv.py` or `pip.py` in the current directory is not loaded. A local install or uninstall refuses symlinks at every path it writes or deletes. Build tools (`setuptools`, `wheel`) are removed after the installation. | `test_install_sh.py` |
+| T46 | Crafted or generated text stalls a scan, or `verify` crashes and leaves an unverified workspace | The patterns that took quadratic or exponential time on one long line (a base64 blob, a chain of a few dozen concatenated literals) start only at word starts, are bounded or possessive. Some patterns still take quadratic time on extreme lines; that slows a scan but does not weaken it. `start` deletes the workspace also when `verify` ends with an error. | `test_hostile_repo.py::test_long_lines_do_not_stall_the_scan`, `test_start_removes_the_workspace_when_verify_crashes` |
 
 No network access is used for scanning or sanitization, and there is no telemetry.
 
@@ -93,6 +96,10 @@ No network access is used for scanning or sanitization, and there is no telemetr
 See README "Security limitations". In short:
 
 - Pattern-based detection can miss secrets that have no recognizable shape or key.
+- The repository's `ai-safe.yaml` is trusted: it can switch detection off (`engine`, `scan_*`) or set the command
+  that `ai-safe open` offers. Read it before using ai-safe on a repository from someone else.
+- The official Gitleaks binary is built with a Go version that has known vulnerabilities, mostly in network, TLS
+  and SSH code. ai-safe starts it only for local scans.
 - OS-level isolation is the operator's responsibility.
 - Secure deletion is best effort.
 - Merge-commit diffs are not inspected by the built-in history scan.
@@ -126,6 +133,9 @@ See README "Security limitations". In short:
 
 See [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for the test run and the results of the independent
 adversarial review performed after implementation.
+
+A second check on 2026-12-28 covered dependencies, the Gitleaks binary, the installer and hostile
+repositories. It led to T44, T45 and T46; the results are in README "Security check (Intact Check)".
 
 ## 7. Reporting
 

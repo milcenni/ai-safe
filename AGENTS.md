@@ -46,8 +46,9 @@ Follow these steps in order, and ask the user before each decision. Never assume
 
    Run `git init` only after asking the user. Never create commits for them.
 3. **Ask for consent to download.** The installer fetches Python packages from PyPI (typer, rich,
-   pydantic, PyYAML, cryptography). It also downloads the official Gitleaks release from GitHub, unless
-   Gitleaks 8.19+ is already installed, and verifies its SHA-256 checksum. For PHP projects, also ask
+   pydantic, PyYAML, cryptography) in the exact versions and hashes of `requirements/`. It also downloads the
+   official Gitleaks 8.30.1 release from GitHub, unless that version or a later one is already installed, and
+   verifies it against the SHA-256 checksum pinned in `install.sh`. An older Gitleaks of the user is kept. For PHP projects, also ask
    whether to install the optional PHP tracing extra (`--php`: tree-sitter and tree-sitter-php from
    PyPI). It traces credentials through PHP functions and methods; without it, PHP tracing covers
    variables, includes and constants only.
@@ -73,14 +74,15 @@ Follow these steps in order, and ask the user before each decision. Never assume
    /path/to/project/.ai-safe/bin/ai-safe version   # local
    ```
 
-   Expected output: `ai-safe 1.0.9  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
+   Expected output: `ai-safe 1.0.10  (gitleaks: 8.x.y)`. If it says `gitleaks: not found`, tell the user
    that ai-safe will refuse to scan until Gitleaks is installed or they deliberately set
    `scanner.engine: builtin`.
 7. **Explain the next step and hand over.** The user runs `ai-safe start` and then `ai-safe open`
    themselves, in a normal terminal, inside the repository they want to protect (see §5).
 
-Requirements: Linux or macOS, Python 3.11+ (3.12+ recommended), Git and curl. No sudo is needed and
-nothing is installed system-wide.
+Requirements: Linux, WSL 2 or macOS (not tested on a real Mac), Python 3.11+ (3.12+ recommended), Git and
+curl. Windows without WSL is untested and the installer refuses it: tell the user to install inside WSL 2.
+No sudo is needed and nothing is installed system-wide.
 
 ## 3. Boundaries when working with ai-safe
 
@@ -108,6 +110,9 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 
 - **Layout:** source in `src/ai_safe/`, tests in `tests/`, skills in `src/ai_safe/skill_templates/`.
   Keep `skills/` an identical copy of the skill templates; a test enforces this.
+- **Dependencies:** `install.sh` installs only what `requirements/*.txt` locks. After changing the
+  dependencies in `pyproject.toml`, regenerate the locks with the command in their first lines. For a new
+  Gitleaks version, update `GITLEAKS_VERSION` and the four checksums in `install.sh`.
 - **Tests use synthetic credentials only.** Generate random credential-shaped values at runtime (see
   `tests/conftest.py::Fake`). Never commit real credentials, and never write literal credential-shaped
   strings into source, docs or skills; a test scans the skills.

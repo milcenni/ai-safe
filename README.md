@@ -36,6 +36,9 @@ Developer repo → discovery → classification → sanitization → AI workspac
 5. [Threat model](#threat-model)
 6. [Architecture](#architecture)
 7. [Installation](#installation)
+   - [Requirements](#requirements)
+   - [Platforms (Linux, WSL, macOS, Windows)](#platforms)
+   - [Install](#install)
 8. [CLI usage](#cli-usage)
 9. [Claude Code integration](#claude-code-integration)
 10. [Configuration](#configuration)
@@ -43,9 +46,10 @@ Developer repo → discovery → classification → sanitization → AI workspac
 12. [Git history handling](#git-history-handling)
 13. [Term mapping (experimental)](#term-mapping-experimental)
 14. [Security limitations](#security-limitations)
-15. [Recovery and cleanup](#recovery-and-cleanup)
-16. [Example workflow](#example-workflow)
-17. [Development and tests](#development-and-tests)
+15. [Security check (Intact Check)](#security-check-intact-check)
+16. [Recovery and cleanup](#recovery-and-cleanup)
+17. [Example workflow](#example-workflow)
+18. [Development and tests](#development-and-tests)
 
 ---
 
@@ -55,9 +59,9 @@ Open your AI coding agent in the project you want to protect and paste this prom
 clone anything first:
 
 ```text
-Install ai-safe v1.0.9 for me from https://github.com/milcenni/ai-safe. Clone that release tag:
-git clone --branch v1.0.9 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe
-If ~/.local/src/ai-safe already exists, run there instead: git fetch --tags origin && git checkout v1.0.9
+Install ai-safe v1.0.10 for me from https://github.com/milcenni/ai-safe. Clone that release tag:
+git clone --branch v1.0.10 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe
+If ~/.local/src/ai-safe already exists, run there instead: git fetch --tags origin && git checkout v1.0.10
 Then read its AGENTS.md and follow section 2 step by step. Ask me whether to install globally or locally
 into this project. If this project is not a Git repository, initialise Git first. Add .ai-safe/ and
 .claude/settings.local*.json to .gitignore. Ask me before changing scan_ignored. For a PHP project, ask me
@@ -250,20 +254,43 @@ flowchart LR
 
 ## Installation
 
-Requirements: Python 3.11+ (3.12+ recommended), Git, and [Gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or later.
+### Requirements
+
+| | |
+|---|---|
+| **CPU** | x64 or arm64 |
+| **Python** | 3.11 or later (3.12+ recommended), with the `venv` module (Ubuntu/Debian: `sudo apt install python3-venv`) |
+| **Tools** | Git, Bash and curl |
+| **Gitleaks** | 8.19 or later; the installer offers 8.30.1. [Gitleaks](https://github.com/gitleaks/gitleaks) finds the secrets together with ai-safe's own rules. |
+| **Disk space** | About 100 MB |
+| **Network** | Only for the installation. ai-safe itself makes no network connections. |
+
+### Platforms
+
+| Platform | Status |
+|---|---|
+| **Linux** | Tested: Ubuntu 24.04, Debian 12, Fedora 45, Alpine 3.25 (x64) |
+| **Windows with WSL 2** | Tested: Ubuntu 20.04 in WSL 2. Install and run ai-safe inside WSL. |
+| **macOS, Apple Silicon** | Not tested on a real Mac. The installer passed a simulation with Bash 3.2. Install a current Python first, for example `brew install python@3.13`. |
+| **macOS, Intel** | As above. `cryptography` has no ready-made package for Intel Macs, so pip builds it, which can require Rust. |
+| **Windows without WSL** | **Untested.** The installer stops with "unsupported OS" in Git Bash, MSYS and Cygwin. Use WSL 2. |
+
+### Install
 
 ```bash
-git clone --branch v1.0.9 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
+git clone --branch v1.0.10 https://github.com/milcenni/ai-safe.git ~/.local/src/ai-safe && cd ~/.local/src/ai-safe
 ./install.sh --global                      # per-user: ~/.local/bin/ai-safe + ~/.claude/skills
 ./install.sh --local /path/to/your/project # or: inside one project (.ai-safe/ + .claude/skills)
 ./install.sh --global --php                # PHP projects: add function tracing (tree-sitter)
 ```
 
-`install.sh` asks before downloading anything: Python packages from PyPI, and the official Gitleaks
-release, whose SHA-256 is verified. It uses no sudo and adds `.ai-safe/` to the project's `.gitignore`.
+`install.sh` asks before downloading anything: Python packages from PyPI in the exact versions and hashes
+locked in [`requirements/`](requirements/), and the official Gitleaks release, checked against the SHA-256
+pinned in the script. If your own Gitleaks is older, it offers a newer one for ai-safe and leaves yours
+untouched. It uses no sudo and adds `.ai-safe/` to the project's `.gitignore`.
 `--uninstall` reverses it. AI agents should follow [AGENTS.md](AGENTS.md).
 
-`--branch v1.0.9` checks out that release tag (Git reports a "detached HEAD", which is expected). To update an
+`--branch v1.0.10` checks out that release tag (Git reports a "detached HEAD", which is expected). To update an
 existing clone, run `git fetch --tags origin && git checkout <tag>` in it, then the installer again with
 `--force`, which also overwrites the installed ai-safe skills.
 
@@ -860,6 +887,34 @@ manually.
 - **The mapping stores fingerprints, not values,** unless you enable `store_secret_values`. Restoring
   credentials into code is intentionally not offered. Keep credentials in environment variables or a secret
   manager.
+
+---
+
+## Security check (Intact Check)
+
+Last check: 2026-12-28. It combined automated scans with a review of the riskiest code (installer,
+configuration, Git and Gitleaks calls, launching). It was not an external penetration test.
+
+| Checked | Result |
+|---|---|
+| Installed Python packages (pip-audit) | No known vulnerabilities |
+| ai-safe's own code (Bandit) | No medium or high findings |
+| Secrets in this repository and its whole Git history (Gitleaks) | 4 matches, all made-up example or test values |
+| Gitleaks downloads (Linux and macOS, x64 and arm64) | Match the SHA-256 checksums pinned in `install.sh` |
+| Gitleaks 8.30.1 binary | Built with a Go version that has known vulnerabilities, mostly in network, TLS and SSH code. ai-safe uses it only for local scans. |
+
+The review found these problems, which are fixed and covered by tests:
+
+- A repository could name its own program in `ai-safe.yaml` (`scanner.gitleaks_path`) or in `.git/config`,
+  and a scan ran it.
+- One long line, such as a chain of a few dozen concatenated strings in PHP, could stall a scan.
+- `start` left an unverified workspace behind when the verification itself crashed.
+- The installer could load a Python file from the current directory or write through a symlink planted in
+  the project. Package versions and the Gitleaks checksum were not pinned.
+
+**Still your responsibility:** read `ai-safe.yaml` before you use ai-safe on a repository from someone else
+(it can switch detection off), and isolate the agent with a container or a separate user. Details are in
+[SECURITY.md](SECURITY.md), threats T44 to T46.
 
 ---
 

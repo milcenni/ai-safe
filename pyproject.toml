@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-safe"
-version = "1.0.9"
+version = "1.0.10"
 description = "Keep real credentials and Git history away from AI coding agents: scan, sanitize, verify, review and integrate."
 readme = "README.md"
 license = "MIT"
